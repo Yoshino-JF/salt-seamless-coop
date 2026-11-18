@@ -1,0 +1,717 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using Microsoft.Xna.Framework;
+using MonsterEdit.monsters;
+using ProjectTower.character;
+using ProjectTower.gamestate;
+using ProjectTower.map;
+using ProjectTower.map.triggers;
+using SaltCoop.Core.Protocol;
+using SaltCoop.Core.World;
+
+namespace SaltCoop.Game
+{
+    /// <summary>
+    /// Boss fights across machines (design 5.4). The host is the only referee: when anyone, the host or a guest, stands in
+    /// an active boss arena, the fight starts and every machine pulls its own player to where that player stands. From there
+    /// the game's own code runs on each machine: the arena locks its players in, the intro plays, the boss bar shows. A guest
+    /// has no boss of its own to fill its arena (it only has the host boss's mirror), so while the host says the fight is on,
+    /// the guest's arena counts that mirror as its boss.
+    /// </summary>
+    internal static class BossFights
+    {
+        private static readonly AccessTools.FieldRef<Arena, Vector2> ArenaLoc = AccessTools.FieldRefAccess<Arena, Vector2>("loc");
+        private static readonly AccessTools.FieldRef<Arena, int> ArenaId = AccessTools.FieldRefAccess<Arena, int>("ID");
+        private static readonly MethodInfo Vanquish = AccessTools.Method(typeof(GameStateManager), "Vanquish");
+
+        // Host.
+        private static readonly BossFightState State = new BossFightState();
+        // Every boss of the fight's arena still standing, with its health a frame ago (the softening works from it), and
+        // the bosses the guests have heard of.
+        private static readonly Dictionary<Character, float> _bosses = new Dictionary<Character, float>();
+        private static readonly HashSet<ushort> _announced = new HashSet<ushort>();
+        // The parts a boss's health is made of (the torture tree's tortured), with their health a frame ago.
+        private static readonly Dictionary<Character, float> _parts = new Dictionary<Character, float>();
+        private static float _toughness = 1f, _startX, _startY;
+        // After a fight is lost no new one starts for a while: the dead still lie in the arena until the game respawns
+        // them at a sanctuary (its death screen runs about 8 s), and a teammate's last report before dying can still show
+        // them alive there, which would start a new fight among the dead.
+        private const double RetryAfterWipeSeconds = 12;
+        private static double _noStartUntil = -1;
+
+        // Each machine: its own player died in the fight and waits, watching a living teammate, for the outcome.
+        private const float HoldDeathScreen = 4f;
+        private static bool _localDead;
+        private static int _goldAtDeath;
+        // What this death took, as the game's SetSaltTaker did it (a second or so into dying): the salt carried, a tenth of
+        // the gold, and the salt still owed from an earlier death, which it overwrote (with who held it, or its statue).
+        // A win gives back exactly that; salt that came in since (a kill's salt arriving late, a teammate's kills while
+        // lying dead) stays (2026-11-14).
+        private static bool _deathTook;
+        private static int _saltTaken, _goldTaken, _owedBefore;
+        private static Vector2 _ownerBefore;
+        private static bool _statueBefore;
+        // Whether the local player was alive when the fight began here: one already dying then is not in it, and the game
+        // respawns them as ever.
+        private static bool _fightSeen, _inFight, _heardInWorld;
+
+        private static double _holdLogged = -10;
+
+        /// <summary>
+        /// Guest at the title screen while the host's boss fight goes on: no save is opened and no new game started until
+        /// it ends (design 5.1). True when the load must wait.
+        /// </summary>
+        public static bool HoldsLoad
+        {
+            get
+            {
+                if (CoopRuntime.Options.Role != SaltCoop.Core.SessionRole.Join || !CoopRuntime.Welcomed || _guestArena < 0 || WorldEntry.IsWorldReady)
+                {
+                    StatusOverlay.Release("bosswait");
+                    return false;
+                }
+                StatusOverlay.Hold("bosswait", "房主正在打 Boss，打完后才能进入");
+                return true;
+            }
+        }
+
+        /// <summary>MenuMgr.DoSpecialTrans prefix: 0 starts a new game, 1 opens a save.</summary>
+        public static bool LoadPrefix(int level)
+        {
+            if ((level != 0 && level != 1) || !HoldsLoad) return true;
+            LogHeld(level);
+            return false;
+        }
+
+        /// <summary>A load was held back (by the menus, or the mod's own opening of a save: level -1); logged now and then.</summary>
+        public static void LogHeld(int level)
+        {
+            if (CoopRuntime.Now - _holdLogged <= 5) return;
+            _holdLogged = CoopRuntime.Now;
+            CoopRuntime.Log.Event("load_held", new { reason = "boss_fight", level });
+        }
+        private static readonly AccessTools.FieldRef<ProjectTower.director.CamMgr, ProjectTower.player.Player> CamPlayer =
+            AccessTools.FieldRefAccess<ProjectTower.director.CamMgr, ProjectTower.player.Player>("player");
+        private static int _swappedCharIdx = -1;
+        private static byte? _watching;
+
+        // Guest: the fight the host announced, its bosses, and their mirrors once they are here.
+        private static int _guestArena = -1;
+        private static readonly List<ushort> _guestBossNetIds = new List<ushort>();
+        private static readonly List<Character> _guestBosses = new List<Character>();
+
+        /// <summary>Guest: the arena of the fight the host announced (-1: none).</summary>
+        public static int GuestArena => _guestArena;
+
+        public static bool InFight => CoopRuntime.IsHost ? State.IsFighting : _guestArena >= 0;
+
+        private static bool GuestsOnline => CoopRuntime.IsHost && CoopRuntime.Puppets != null && CoopRuntime.Puppets.LiveCharactersById.Any();
+
+        public static void Update()
+        {
+            if (!WorldEntry.IsWorldReady || MapMgr.map?.triggerMgr?.arena == null) return;
+            if (CoopRuntime.IsHost) UpdateHost();
+            else if (_guestArena >= 0) ResolveGuestBoss();
+            UpdateLocalDeath();
+        }
+
+        /// <summary>
+        /// A player who dies in a boss fight does not go back to a sanctuary: the game's death screen is held before the
+        /// point where it respawns them, and the camera follows a living teammate until the host says how it ended.
+        /// </summary>
+        private static void UpdateLocalDeath()
+        {
+            var me = GameStateManager.GetMainCharacter();
+            var p = GameStateManager.GetMainPlayer();
+            if (me == null || p == null) return;
+            if (!InFight)
+            {
+                _localDead = false;
+                _fightSeen = false;
+                return;
+            }
+            if (!_fightSeen)
+            {
+                _fightSeen = true;
+                _inFight = me.dyingFrame <= 0f && me.hp > 0f && (CoopRuntime.IsHost || _heardInWorld);
+                if (!_inFight)
+                {
+                    CoopRuntime.Log.Event("boss_fight_began_dead", new { hp = me.hp, dying = me.dyingFrame });
+                    // The host counted this guest alive from its last report: it hears it is dead, as of any death.
+                    if (!CoopRuntime.IsHost) CoopRuntime.SendBossDeath();
+                }
+            }
+            if (!_inFight) return;
+            // Dead: its dying has begun, or its health is gone (a deadly fall takes it at once; the dying pose starts a little
+            // later). Not health alone in the game's god mode: that fills it again at the start of each update after a
+            // blow above full health has taken it below zero.
+            if (!_localDead && (me.dyingFrame > 0f || (me.hp <= 0f && !ProjectTower.debug.DebugMgr.godMode)))
+            {
+                _localDead = true;
+                // Taken a moment later by the game (a tenth of the gold; the carried salt over any still owed); given back
+                // if the fight is won.
+                _goldAtDeath = p.gold;
+                _deathTook = false;
+                CoopRuntime.Log.Event("boss_player_died", new { gold = p.gold, salt = p.salt });
+                if (CoopRuntime.IsHost) OnDeath(0);
+                else CoopRuntime.SendBossDeath();
+            }
+            if (_localDead && GameStateManager.uberDeadFrame > HoldDeathScreen) GameStateManager.uberDeadFrame = HoldDeathScreen;
+            if (_localDead) UpdateSpectate(me);
+        }
+
+        /// <summary>
+        /// Whom the dead player watches: the same teammate while they live, the next one when they die; left and right
+        /// (stick, arrows or the keys bound to them) step round the living.
+        /// </summary>
+        private static void UpdateSpectate(Character me)
+        {
+            if (CoopRuntime.Puppets == null) return;
+            var living = CoopRuntime.Puppets.LiveCharactersById.Where(t => t.c != null && t.c.hp > 0f).Select(t => t.id).OrderBy(id => id).ToList();
+            var step = me.keys.keyTapRight || SmokeWorld.TakeSpectateStep(1) ? 1 : me.keys.keyTapLeft || SmokeWorld.TakeSpectateStep(-1) ? -1 : 0;
+            var next = SpectateOrder.Next(living, _watching, step);
+            if (next == _watching) return;
+            CoopRuntime.Log.Event("spectate_target", new { player = next.HasValue ? (int)next.Value : -1, from = _watching.HasValue ? (int)_watching.Value : -1, step });
+            _watching = next;
+        }
+
+        /// <summary>
+        /// CharUpdateDeath.SetSaltTaker prefix (both forms): the game is about to take the dying local player's salt (and has
+        /// just taken a tenth of its gold). In a fight, what it takes and what it overwrites is kept for a win.
+        /// </summary>
+        public static void SaltTakerPrefix(ProjectTower.player.Player p)
+        {
+            if (!_localDead || _deathTook || p == null || p.ID != GameStateManager.mainPlayerIdx) return;
+            _deathTook = true;
+            _saltTaken = p.salt;
+            _owedBefore = p.saltTiedUp;
+            _ownerBefore = p.saltOwnerVec;
+            _statueBefore = p.statue.exists;
+            _goldTaken = System.Math.Max(0, _goldAtDeath - p.gold);
+            CoopRuntime.Log.Event("boss_salt_taken", new { salt = _saltTaken, gold = _goldTaken, owedBefore = _owedBefore });
+        }
+
+        /// <summary>Host: a player in the fight died; with nobody left alive, the fight is lost.</summary>
+        public static void OnDeath(byte id)
+        {
+            if (!State.IsFighting) return;
+            State.PlayerDied(id);
+            CoopRuntime.Log.Event("boss_death_counted", new { id = (int)id, alive = State.AliveIds.Count });
+            if (State.Outcome == BossFightOutcome.Wiped) End(BossFightKind.Wiped);
+        }
+
+        /// <summary>The fight ended: the dead come back where they lie if it was won; if lost, the game respawns them.</summary>
+        private static void ApplyEnd(BossFightKind kind)
+        {
+            if (!_localDead) return;
+            _localDead = false;
+            _watching = null;
+            if (kind != BossFightKind.Won) return;
+            var me = GameStateManager.GetMainCharacter();
+            var p = GameStateManager.GetMainPlayer();
+            if (me == null || p == null) return;
+            me.platform = -1;
+            me.hpCapDmg = 0f;
+            me.spCapDmg = 0f;
+            me.hp = me.stats.GetMaxHP();
+            me.stamina = me.stats.GetMaxSP();
+            me.mp = me.stats.GetMaxMP();
+            me.dyingFrame = 0f;
+            me.ethereal = false;
+            me.state = 0;
+            me.anim.SetAnimation("idle");
+            GameStateManager.uberDeadFrame = 0f;
+            GameStateManager.obliteratedWordsFrame = 0f;
+            // Nothing is lost by a death in a fight that was won (design 5.4): what the death took comes back, and salt still
+            // owed from an earlier death stays owed to whoever held it (2026-11-14: it used to be lost, or handed back).
+            if (_deathTook)
+            {
+                // Unless the one who took it already gave it back (the game's own recovery when it dies, queued like a kill's).
+                if (p.saltTiedUp == _saltTaken && p.saltOwnerVec != Vector2.Zero) p.salt += _saltTaken;
+                p.saltTiedUp = _owedBefore;
+                p.saltOwnerVec = _ownerBefore;
+                p.statue.exists = _statueBefore;
+                p.gold += _goldTaken;
+                _deathTook = false;
+            }
+            p.createSaltStatueFrame = -1f;
+            CoopRuntime.Log.Event("boss_revived", new { salt = p.salt, owed = p.saltTiedUp, ownerX = p.saltOwnerVec.X, gold = p.gold, x = me.loc.X, y = me.loc.Y });
+        }
+
+        /// <summary>
+        /// CamMgr.Update prefix and postfix: while the local player lies dead in a fight, the camera works from a living
+        /// teammate's character, so the game's own camera follows them through the arena.
+        /// </summary>
+        public static void CamUpdatePrefix(ProjectTower.director.CamMgr __instance)
+        {
+            _swappedCharIdx = -1;
+            var p = CamPlayer(__instance);
+            if (p == null || p.ID != GameStateManager.mainPlayerIdx) return;
+            CameraCharIdx = -1;
+            if (!_localDead || !InFight) return;
+            var mate = Watched;
+            // Only while the teammate is inside the fight's arena: thrown just past its edge, the camera would leave the
+            // arena for a moment and the game would play the boss intro again on coming back (it could not end while the
+            // player is dead: no boss bar, no music, the intro on the win); farther off, the game would put away the
+            // boss outside the camera's area. The dead player's own body lies in the arena (2026-11-14, ruined axe).
+            if (mate == null || !InFightArena(mate.loc)) return;
+            _swappedCharIdx = p.charIdx;
+            p.charIdx = mate.ID;
+            CameraCharIdx = mate.ID;
+        }
+
+        public static void CamUpdatePostfix(ProjectTower.director.CamMgr __instance)
+        {
+            if (_swappedCharIdx < 0) return;
+            var p = CamPlayer(__instance);
+            if (p != null) p.charIdx = _swappedCharIdx;
+            _swappedCharIdx = -1;
+        }
+
+        public static bool LocalDead => _localDead;
+
+        private static bool InFightArena(Vector2 loc)
+        {
+            var arenas = MapMgr.map?.triggerMgr?.arena;
+            var idx = CoopRuntime.IsHost ? State.Arena : _guestArena;
+            return arenas != null && idx >= 0 && idx < arenas.Length && arenas[idx] != null && arenas[idx].GetIntersect(loc);
+        }
+
+        private static int _introsSkipped;
+
+        /// <summary>
+        /// BossToast.Set prefix: no intro while the local player lies dead in a fight. The game plays one when its camera's
+        /// arena goes from none to one; the dead player's camera follows a teammate, who can be thrown out of the arena
+        /// and come back. Started then, the intro could not finish while the player is dead: it hid the boss bar and the
+        /// music, held the world still, and played on the win (2026-11-14, owner at the ruined axe).
+        /// </summary>
+        public static bool BossToastSetPrefix()
+        {
+            if (!_localDead || !InFight) return true;
+            if (_introsSkipped++ % 20 == 0) CoopRuntime.Log.Event("boss_intro_skipped", new { count = _introsSkipped });
+            return false;
+        }
+
+        /// <summary>The character the game's camera last worked from in place of the dead local player's (-1: none).</summary>
+        public static int CameraCharIdx { get; private set; } = -1;
+
+        /// <summary>The living teammate the dead local player watches, if any.</summary>
+        public static Character Watched => !_localDead || !_watching.HasValue || CoopRuntime.Puppets == null ? null
+            : CoopRuntime.Puppets.LiveCharactersById.Where(t => t.id == _watching.Value).Select(t => t.c).FirstOrDefault(c => c != null && c.hp > 0f);
+
+        private static float _heldDeathScreen = -1f;
+
+        /// <summary>
+        /// Prefix and postfix for the game's death screen (GameStateManager.Draw) and, separately, its boss bar
+        /// (HUD.DrawBossHUD): once the death screen has been shown and is held, both are drawn as for a living player, so
+        /// the dead player sees the arena and the boss bar through a living teammate's camera. Each puts the held count
+        /// back right after, so the game does not start its death screen again.
+        /// </summary>
+        public static void DrawPrefix()
+        {
+            _heldDeathScreen = -1f;
+            if (!_localDead || !InFight || GameStateManager.uberDeadFrame < HoldDeathScreen) return;
+            _heldDeathScreen = GameStateManager.uberDeadFrame;
+            GameStateManager.uberDeadFrame = 0f;
+        }
+
+        public static void DrawPostfix()
+        {
+            if (_heldDeathScreen < 0f) return;
+            GameStateManager.uberDeadFrame = _heldDeathScreen;
+            _heldDeathScreen = -1f;
+        }
+
+        /// <summary>Test builds, host: one of the fight's bosses still standing dies as a trap would kill it, credited to the host.</summary>
+        public static void KillBossForTest(string order = "")
+        {
+            var me = GameStateManager.GetMainCharacter();
+            // "last": the arena's bosses from the last one back, so a boss other than the usual one falls last.
+            var bosses = State.IsFighting ? LivingBosses(State.Arena) : null;
+            var boss = bosses == null ? null : order == "last" ? bosses.LastOrDefault() : bosses.FirstOrDefault();
+            if (boss == null || me == null)
+            {
+                CoopRuntime.Log.Event("smoke_killed_none", new { player = "boss" });
+                return;
+            }
+            // A boss made of parts falls once its parts are gone: those go first.
+            var parts = BodyParts(boss);
+            if (parts.Count > 0)
+            {
+                foreach (var part in parts.Where(c => c.hp > 0f))
+                {
+                    part.lastHitBy = me.ID;
+                    part.hp = 0f;
+                }
+                CoopRuntime.Log.Event("smoke_killed", new { player = "parts", charIdx = boss.ID, name = MonsterCatalog.catalog[boss.monsterIdx].name, parts = parts.Count });
+                return;
+            }
+            boss.lastHitBy = me.ID;
+            boss.hp = 0f;
+            ushort netId = 0;
+            CoopRuntime.Capture?.TryGetNetId(boss, out netId);
+            CoopRuntime.Log.Event("smoke_killed", new { player = "boss", charIdx = boss.ID, netId = (int)netId, name = MonsterCatalog.catalog[boss.monsterIdx].name });
+        }
+
+        /// <summary>Test builds, host: every boss still standing drops to this share of its health, unsoftened.</summary>
+        public static void HurtBossesForTest(float share)
+        {
+            if (!State.IsFighting) return;
+            foreach (var boss in LivingBosses(State.Arena))
+            {
+                foreach (var part in BodyParts(boss).Where(c => c.hp > 0f))
+                {
+                    part.hp = System.Math.Max(1f, part.stats.GetMaxHP() * share);
+                    _parts[part] = part.hp;
+                }
+                boss.hp = System.Math.Max(1f, boss.stats.GetMaxHP() * share);
+                _bosses[boss] = boss.hp;
+                CoopRuntime.Log.Event("smoke_boss_hurt", new { charIdx = boss.ID, name = MonsterCatalog.catalog[boss.monsterIdx].name, hp = boss.hp });
+            }
+        }
+
+        /// <summary>
+        /// The parts a boss's health is made of: while any of them is there, the game sets the boss's health every frame
+        /// to half its full health plus what the parts have left (the torture tree and the tortured hanging from it).
+        /// </summary>
+        private static List<Character> BodyParts(Character boss)
+        {
+            var list = new List<Character>();
+            if (boss.bossChildCount <= 0) return list;
+            for (var j = 0; j < CharMgr.character.Length; j++)
+            {
+                var c = CharMgr.character[j];
+                if (c.exists && c.bossParentIdx == boss.ID) list.Add(c);
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// The bosses of an arena still standing, as the game counts them when one dies (its win comes when none is left):
+        /// the arena's own, and any other boss inside it, such as one a boss split off. The game's companion bosses that
+        /// never die on their own (AI 32, the ghosts beside the ruined axe) do not count.
+        /// </summary>
+        private static List<Character> LivingBosses(int arenaIdx)
+        {
+            var list = new List<Character>();
+            var arenas = MapMgr.map?.triggerMgr?.arena;
+            if (arenas == null || arenaIdx < 0 || arenaIdx >= arenas.Length || arenas[arenaIdx] == null) return list;
+            var arena = arenas[arenaIdx];
+            void Add(Character c)
+            {
+                if (c == null || !c.exists || !c.boss || c.hp <= 0f || c.playerIdx > -1 || list.Contains(c)) return;
+                if (c.monsterIdx < 0 || c.monsterIdx >= MonsterCatalog.catalog.Length || MonsterCatalog.catalog[c.monsterIdx].ai == 32) return;
+                if (CoopRuntime.Puppets != null && CoopRuntime.Puppets.IsPuppet(c)) return;
+                list.Add(c);
+            }
+            for (var k = 0; k < arena.bossCount && k < arena.bossCharIdx.Length; k++)
+            {
+                var idx = arena.bossCharIdx[k];
+                if (idx >= 0 && idx < CharMgr.character.Length && CharMgr.character[idx].mapIdx == arena.bossMapIdx[k]) Add(CharMgr.character[idx]);
+            }
+            for (var j = 0; j < CharMgr.character.Length; j++)
+            {
+                var c = CharMgr.character[j];
+                if (c.exists && c.boss && arena.GetIntersect(c.loc)) Add(c);
+            }
+            return list;
+        }
+
+        private static void UpdateHost()
+        {
+            if (State.IsFighting)
+            {
+                // Won when no boss of the arena is left standing, as the game decides it.
+                var living = LivingBosses(State.Arena);
+                if (living.Count == 0)
+                {
+                    End(BossFightKind.Won);
+                    return;
+                }
+                foreach (var boss in living)
+                {
+                    // The guests hear of every boss (once each); one whose id was not yet known at the start is told now.
+                    Announce(boss);
+                    // A boss made of parts takes its blows through them: its toughness is theirs.
+                    var parts = BodyParts(boss);
+                    foreach (var part in parts.Where(c => c.hp > 0f)) Soften(part, _parts);
+                    if (parts.Count > 0)
+                    {
+                        if (!_bosses.ContainsKey(boss)) Announce(boss);
+                        _bosses[boss] = boss.hp;
+                        continue;
+                    }
+                    if (!_bosses.TryGetValue(boss, out var before))
+                    {
+                        // A boss joined the fight (one split off, or the next of several): the guests hear of it too.
+                        _bosses[boss] = boss.hp;
+                        Announce(boss);
+                        continue;
+                    }
+                    // Tougher with more players: each blow takes a smaller share of its health (design 5.4).
+                    var softened = BossToughness.Soften(before, boss.hp, _toughness);
+                    if (!softened.Equals(boss.hp))
+                    {
+                        CoopRuntime.Log.Event("boss_softened", new { charIdx = boss.ID, before, after = boss.hp, softened, toughness = _toughness });
+                        boss.hp = softened;
+                    }
+                    _bosses[boss] = boss.hp;
+                }
+                foreach (var gone in _bosses.Keys.Where(b => !living.Contains(b)).ToList()) _bosses.Remove(gone);
+                foreach (var gone in _parts.Keys.Where(c => !c.exists || c.hp <= 0f).ToList()) _parts.Remove(gone);
+                return;
+            }
+            // Alone the host plays boss fights exactly as the game does.
+            if (!GuestsOnline || CoopRuntime.Now < _noStartUntil) return;
+            var main = GameStateManager.GetMainCharacter();
+            var players = new List<(byte id, Character c)>();
+            if (main != null) players.Add((0, main));
+            players.AddRange(CoopRuntime.Puppets.LiveCharactersById);
+            var tm = MapMgr.map.triggerMgr;
+            foreach (var (id, c) in players)
+            {
+                if (c == null || c.hp <= 0f) continue;
+                var arena = tm.GetActiveArenaIdx(c.loc);
+                if (arena < 0) continue;
+                var bosses = LivingBosses(arena);
+                ushort netId = 0;
+                var boss = CoopRuntime.Capture == null ? null : bosses.FirstOrDefault(b => CoopRuntime.Capture.TryGetNetId(b, out netId));
+                if (boss == null) continue;
+                _bosses.Clear();
+                _parts.Clear();
+                _announced.Clear();
+                _announced.Add(netId);
+                foreach (var b in bosses) _bosses[b] = b.hp;
+                State.Start(arena, netId, players.Where(p => p.c != null && p.c.hp > 0f).Select(p => p.id));
+                _toughness = BossToughness.Multiplier(State.AliveIds.Count, CoopRuntime.Config.BossHealthBonusPercent);
+                _startX = c.loc.X;
+                _startY = c.loc.Y;
+                CoopRuntime.Log.Event("boss_toughness", new { players = State.AliveIds.Count, toughness = _toughness, bosses = bosses.Count });
+                var start = new BossFight(BossFightKind.Start, (byte)arena, netId, c.loc.X, c.loc.Y);
+                CoopRuntime.Broadcast(start);
+                Log(start, "host", id);
+                PullIn(start);
+                foreach (var b in bosses) Announce(b);
+                return;
+            }
+        }
+
+        /// <summary>
+        /// Host, every frame it is not in the world (back at the title with the session still open): a fight going on is
+        /// over for everyone, as lost; its own bosses and dead stay as they are.
+        /// </summary>
+        public static void OnHostOutOfWorld()
+        {
+            if (State.IsFighting) Abandon();
+        }
+
+        /// <summary>The guests hear the fight was lost; its own bosses and dead stay as they are.</summary>
+        private static void Abandon()
+        {
+            var end = new BossFight(BossFightKind.Wiped, (byte)State.Arena, State.BossNetId, 0f, 0f);
+            CoopRuntime.Broadcast(end);
+            Log(end, "host", null);
+            CoopRuntime.Log.Event("boss_fight_abandoned", new { arena = State.Arena });
+            State.Clear();
+            _bosses.Clear();
+            _parts.Clear();
+            _announced.Clear();
+            _localDead = false;
+            _watching = null;
+        }
+
+        private static void End(BossFightKind kind)
+        {
+            var end = new BossFight(kind, (byte)State.Arena, State.BossNetId, 0f, 0f);
+            if (kind == BossFightKind.Won) State.BossDied();
+            if (kind == BossFightKind.Wiped)
+            {
+                _noStartUntil = CoopRuntime.Now + RetryAfterWipeSeconds;
+                // Lost: the bosses are whole again for the next try.
+                foreach (var boss in LivingBosses(State.Arena))
+                {
+                    boss.hp = boss.stats.GetMaxHP();
+                    boss.update.gHP = boss.hp;
+                }
+            }
+            CoopRuntime.Broadcast(end);
+            Log(end, "host", null);
+            State.Clear();
+            _bosses.Clear();
+            _parts.Clear();
+            _announced.Clear();
+            ApplyEnd(kind);
+        }
+
+        /// <summary>Host: a boss's body part whose blows are softened in the fight now going on.</summary>
+        public static bool IsSoftenedPart(Character c)
+        {
+            if (!CoopRuntime.IsHost || !State.IsFighting || _toughness <= 1f || c.bossParentIdx < 0 || c.bossParentIdx >= CharMgr.character.Length) return false;
+            var boss = CharMgr.character[c.bossParentIdx];
+            return boss.exists && boss.boss && boss.bossChildCount > 0;
+        }
+
+        /// <summary>A part's blows softened by the fight's toughness, as a boss's are.</summary>
+        private static void Soften(Character part, Dictionary<Character, float> last)
+        {
+            if (last.TryGetValue(part, out var before))
+            {
+                var softened = BossToughness.Soften(before, part.hp, _toughness);
+                if (!softened.Equals(part.hp))
+                {
+                    CoopRuntime.Log.Event("boss_softened", new { charIdx = part.ID, part = true, before, after = part.hp, softened, toughness = _toughness });
+                    part.hp = softened;
+                }
+            }
+            last[part] = part.hp;
+        }
+
+        /// <summary>Host: the guests hear of each boss in the fight once, as the same fight's start, so they show it as a boss.</summary>
+        private static void Announce(Character boss)
+        {
+            if (CoopRuntime.Capture == null || !CoopRuntime.Capture.TryGetNetId(boss, out var netId) || !_announced.Add(netId)) return;
+            var more = new BossFight(BossFightKind.Start, (byte)State.Arena, netId, _startX, _startY);
+            CoopRuntime.Broadcast(more);
+            Log(more, "host", null);
+        }
+
+        /// <summary>Guest: what the host announced.</summary>
+        public static void OnBossFight(BossFight m)
+        {
+            Log(m, "guest", null);
+            if (m.Kind == BossFightKind.Start)
+            {
+                // A second start of the same fight names one more of its bosses.
+                if (_guestArena != m.Arena)
+                {
+                    ClearGuestBosses();
+                    _guestArena = m.Arena;
+                    // Heard at the title screen: this guest is not in the fight and stays out of the world until it ends.
+                    _heardInWorld = WorldEntry.IsWorldReady;
+                }
+                if (!_guestBossNetIds.Contains(m.BossNetId)) _guestBossNetIds.Add(m.BossNetId);
+                ResolveGuestBoss();
+                PullIn(m);
+                return;
+            }
+            ClearGuestBosses();
+            _guestArena = -1;
+            ApplyEnd(m.Kind);
+            // The host's own game shows the win when its boss's body goes; the guest has no such body.
+            if (m.Kind == BossFightKind.Won && WorldEntry.IsWorldReady) Vanquish.Invoke(null, null);
+        }
+
+        /// <summary>
+        /// The bosses' mirrors, in the order the host named them. A mirror can arrive after the news (a guest far away only
+        /// hears of monsters near it) and goes when its boss dies.
+        /// </summary>
+        private static void ResolveGuestBoss()
+        {
+            if (CoopRuntime.Mirrors == null) return;
+            var now = new List<Character>();
+            foreach (var netId in _guestBossNetIds)
+            {
+                if (!CoopRuntime.Mirrors.TryGetMirror(netId, out var mirror)) continue;
+                now.Add(mirror);
+                // Shown as a boss: the boss bar, the intro's name, the hit rule that a boss is hit only inside its arena.
+                // Every frame: a boss that changes form (the ruined axe) gets a new mirror in the same character slot, which
+                // starts unflagged.
+                if (mirror.boss && _guestBosses.Contains(mirror)) continue;
+                mirror.boss = true;
+                // Its bar shows its health at once: a new mirror's shown health starts empty and would slowly fill.
+                mirror.update.gHP = mirror.hp;
+                CoopRuntime.Log.Event("boss_mirror_found", new { netId, charIdx = mirror.ID });
+            }
+            _guestBosses.Clear();
+            _guestBosses.AddRange(now);
+        }
+
+        private static void ClearGuestBosses()
+        {
+            foreach (var mirror in _guestBosses) mirror.boss = false;
+            _guestBosses.Clear();
+            _guestBossNetIds.Clear();
+        }
+
+        /// <summary>Each machine moves its own living player to the one who entered, as the game moves its second player.</summary>
+        private static void PullIn(BossFight m)
+        {
+            var me = GameStateManager.GetMainCharacter();
+            if (me == null || me.hp <= 0f || !WorldEntry.IsWorldReady) return;
+            if (MapMgr.map.triggerMgr.GetActiveArenaIdx(me.loc) == m.Arena) return;
+            me.loc = new Vector2(m.X, m.Y);
+            me.traj = Vector2.Zero;
+            me.update.lastGroundedLoc = me.loc;
+            // The one pulled in sees the boss bar full at once, as the one who walked in does: a boss far from any player
+            // has not been updated, and its shown health would fill slowly from where it last was.
+            if (CoopRuntime.IsHost) foreach (var boss in LivingBosses(m.Arena)) boss.update.gHP = boss.hp;
+            CoopRuntime.Log.Event("boss_pulled_in", new { arena = (int)m.Arena, x = m.X, y = m.Y });
+        }
+
+        /// <summary>
+        /// Arena.Update prefix. Guest in a fight: the arena is active with the boss's mirror as its boss, and the game's own
+        /// update (which looks for a boss of this map's own) is skipped. Otherwise the game's update runs.
+        /// </summary>
+        public static bool ArenaUpdatePrefix(Arena __instance)
+        {
+            if (CoopRuntime.IsHost || _guestArena < 0 || ArenaId(__instance) != _guestArena) return true;
+            if (_guestBosses.Count == 0) return false;
+            __instance.active = true;
+            var n = System.Math.Min(_guestBosses.Count, __instance.bossCharIdx.Length);
+            __instance.bossCount = System.Math.Max(__instance.bossCount, n);
+            for (var k = 0; k < __instance.bossCharIdx.Length; k++) __instance.bossCharIdx[k] = k < n ? _guestBosses[k].ID : -1;
+            return false;
+        }
+
+        /// <summary>
+        /// Arena.Update postfix. Host with guests online: an arena near a guest counts too, as one near the host does, so a
+        /// guest who reaches a boss first finds it awake there.
+        /// </summary>
+        public static void ArenaUpdatePostfix(Arena __instance)
+        {
+            if (!GuestsOnline || __instance.active || __instance.bossCount == 0) return;
+            var at = ArenaLoc(__instance);
+            int ax = (int)(at.X / 3200f), ay = (int)(at.Y / 1600f);
+            if (!CoopRuntime.Puppets.LiveCharactersById.Any(p => System.Math.Abs((int)(p.c.loc.X / 3200f) - ax) <= 1 && System.Math.Abs((int)(p.c.loc.Y / 1600f) - ay) <= 1)) return;
+            for (var j = 0; j < CharMgr.maxChars; j++)
+            {
+                var c = CharMgr.character[j];
+                if (!c.exists) continue;
+                for (var k = 0; k < __instance.bossCount && k < __instance.bossMapIdx.Length; k++)
+                {
+                    if (__instance.bossMapIdx[k] < 0 || c.mapIdx != __instance.bossMapIdx[k]) continue;
+                    __instance.bossCharIdx[k] = j;
+                    __instance.active = true;
+                }
+            }
+        }
+
+        /// <summary>A guest leaving the session leaves the fight.</summary>
+        public static void OnPlayerLeft(byte id)
+        {
+            if (!State.IsFighting) return;
+            State.PlayerLeft(id);
+            if (State.Outcome == BossFightOutcome.Wiped) End(BossFightKind.Wiped);
+        }
+
+        /// <summary>The session ended: nothing is being fought here any more.</summary>
+        public static void Reset()
+        {
+            _localDead = false;
+            _fightSeen = false;
+            _watching = null;
+            _noStartUntil = -1;
+            State.Clear();
+            _bosses.Clear();
+            _parts.Clear();
+            _announced.Clear();
+            ClearGuestBosses();
+            _guestArena = -1;
+        }
+
+        private static void Log(BossFight m, string side, byte? by) =>
+            CoopRuntime.Log.Event("boss_fight", new { side, kind = m.Kind.ToString(), arena = (int)m.Arena, boss = (int)m.BossNetId, x = m.X, y = m.Y, by = by.HasValue ? (int)by.Value : -1 });
+    }
+}

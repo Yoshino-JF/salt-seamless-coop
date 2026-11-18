@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>SaltCoop</AssemblyName>
+    <RootNamespace>SaltCoop</RootNamespace>
+    <SaltGameDir Condition="'$(SaltGameDir)' == ''">F:\SteamLibrary\steamapps\common\Salt and Sanctuary</SaltGameDir>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Marks a developer's copy: test profiles and test switches run only beside it. Release packages leave it out. -->
+    <None Include="SaltCoop.dev" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" Version="2.3.6" />
+    <ProjectReference Include="../SaltCoop.Core/SaltCoop.Core.csproj" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="salt">
+      <HintPath>$(SaltGameDir)\salt.exe</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="MonoGame.Framework">
+      <HintPath>$(SaltGameDir)\MonoGame.Framework.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Steamworks.NET">
+      <HintPath>$(SaltGameDir)\Steamworks.NET.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

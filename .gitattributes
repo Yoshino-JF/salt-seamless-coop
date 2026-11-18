@@ -1,0 +1,2 @@
+# cmd.exe parses batch files in the console code page (GBK on Chinese Windows) and needs CRLF.
+*.cmd -text

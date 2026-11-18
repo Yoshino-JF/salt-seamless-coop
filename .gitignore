@@ -1,0 +1,8 @@
+bin/
+obj/
+decomp/
+dist/
+.vs/
+*.user
+*.slv
+.superpowers/
