@@ -64,6 +64,21 @@ namespace SaltCoop.Core.Session
 
         public byte? LocalPlayerId { get; private set; }
 
+        /// <summary>
+        /// Welcomed but without the host's world, the guest asks again (the same Hello: the host answers it with the
+        /// welcome and the world anew) until the world is there. Without it a lost world left the guest at the title,
+        /// "connected" and unable to open a save, for ever (a player's report, 0.8.1).
+        /// </summary>
+        public bool AsksForWorld { get; set; }
+
+        /// <summary>The guest asked for the world again: seconds since its welcome.</summary>
+        public event Action<double> WorldAskedAgain;
+
+        /// <summary>Something from the host could not be read: its type byte and its length. It is dropped.</summary>
+        public event Action<int, int> Undecodable;
+
+        private double? _welcomedAt, _lastWorldAsk;
+
         /// <summary>The host's world: the snapshot from joining plus every later change, including this guest's own.</summary>
         public WorldSnapshotStore World { get; } = new WorldSnapshotStore();
 
@@ -76,7 +91,9 @@ namespace SaltCoop.Core.Session
             _transport.Tick(now);
             while (_transport.TryReceive(out var from, out var data))
             {
-                if (from == PeerId.Host && PacketCodec.TryDecode(data, out var message)) Handle(message);
+                if (from != PeerId.Host) continue;
+                if (PacketCodec.TryDecode(data, out var message)) Handle(message);
+                else Undecodable?.Invoke(data != null && data.Length > 2 ? data[2] : -1, data?.Length ?? 0);
             }
             if (_ended) return;
 
@@ -107,6 +124,17 @@ namespace SaltCoop.Core.Session
                 {
                     _lastHello = now;
                     SendHello();
+                }
+            }
+
+            if (LocalPlayerId != null && AsksForWorld && World.Current == null)
+            {
+                if (_welcomedAt == null) _welcomedAt = _lastWorldAsk = now;
+                if (now - _lastWorldAsk.Value >= _config.HelloRetrySeconds)
+                {
+                    _lastWorldAsk = now;
+                    SendHello();
+                    WorldAskedAgain?.Invoke(now - _welcomedAt.Value);
                 }
             }
 

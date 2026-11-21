@@ -7,7 +7,7 @@ namespace SaltCoop.Core.Session
 {
     public sealed class SessionConfig
     {
-        public string ModVersion = "0.8.1";
+        public string ModVersion = "0.8.2";
         public string GameFingerprint = "";
         public string Password = "";
 

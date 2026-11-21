@@ -29,7 +29,7 @@ namespace SaltCoop.FakeClient
             public string Name = "fake";
             public string Password = "";
             public string Fingerprint = "game";
-            public string ModVersion = "0.8.1";
+            public string ModVersion = "0.8.2";
             public double DelayMs, JitterMs, Loss;
             public float GotoX, GotoY;
         }

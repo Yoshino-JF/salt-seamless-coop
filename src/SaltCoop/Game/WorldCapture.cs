@@ -12,7 +12,12 @@ namespace SaltCoop.Game
         public static WorldSnapshot Snapshot()
         {
             var p = GameStateManager.GetMainPlayer();
-            if (p == null) return null;
+            if (p == null)
+            {
+                // A guest welcomed now gets no world, and asks again (ClientSession.AsksForWorld).
+                CoopRuntime.Log.Event("world_snapshot_none");
+                return null;
+            }
             var snapshot = From(p);
             CoopRuntime.Log.Event("world_snapshot_sent", new
             {

@@ -134,7 +134,9 @@ namespace SaltCoop
                 _welcomeLogged = true;
                 Log.Event("session_welcomed", new { id = _client.LocalPlayerId.Value, world = HostWorld != null });
             }
-            if (!ready && _client?.LocalPlayerId != null) SetTitle("已连接房主，请选择角色");
+            // "Choose a character" only once a save can be opened: with the host's world here (0.8.1 said it at the
+            // welcome, over a menu that still held the saves shut).
+            if (!ready && _client?.LocalPlayerId != null) SetTitle(HostWorld != null || Options.SmokeNoWorld ? "已连接房主，请选择角色" : "已找到房主，正在接收世界数据……");
             // Outside the world (title, menus) the session's state stands on the screen; in the world only passing notes do.
             if (!ready && Options.Role != SessionRole.Solo && !string.IsNullOrEmpty(_title)) StatusOverlay.Hold("state", _title);
             else StatusOverlay.Release("state");
@@ -392,6 +394,10 @@ namespace SaltCoop
             _client.MonstersReceived += m => Mirrors.OnStates(m, Now);
             _client.GuardsReceived += g => SanctuaryGuards.OnStates(g, Now);
             if (Options.SmokeNoWorld) _client.WorldReceived += w => _client.World.Clear();
+            // Welcomed without the host's world (lost on the way, or unreadable), the guest asks again until it has it.
+            _client.AsksForWorld = !Options.SmokeNoWorld;
+            _client.WorldAskedAgain += since => Log.Event("world_asked_again", new { since });
+            _client.Undecodable += (type, length) => Log.Event("packet_undecodable", new { type, length });
             _client.MonsterGoneReceived += g => Mirrors.OnGone(g);
             _client.FlagsReceived += f => WorldSync.ApplyFlags(f.FromPlayer, f.Flags);
             _client.FlagsResetReceived += f => WorldSync.ApplyRemoteReset(f.FromPlayer, f.Flags);
@@ -863,6 +869,6 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
 
     internal static class ModInfo
     {
-        public const string Version = "0.8.1";
+        public const string Version = "0.8.2";
     }
 }
