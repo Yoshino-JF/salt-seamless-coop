@@ -71,7 +71,7 @@ dotnet test
 ## Authors / 作者
 
 - [Yoshino-JF](https://github.com/Yoshino-JF) — 项目作者与维护者 / Creator and maintainer
-- Claude — AI 协作开发，联机系统与早期版本 / AI development assistance on the original co-op systems
+- Claude `已开除` — AI 协作开发，联机系统与早期版本 / AI development assistance on the original co-op systems
 - GPT 大小姐（OpenAI Codex）— AI 协作开发，祷文共享、Boss 救援、同步与重连修复、回归测试 / AI assistance with shared prayers, boss revivals, synchronization, reconnects and regression testing
 
 ## License / 许可
