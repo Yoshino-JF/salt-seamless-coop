@@ -248,7 +248,7 @@ namespace SaltCoop.Game
                     var address = string.IsNullOrEmpty(o.JoinAddress) ? "127.0.0.1" : o.JoinAddress;
                     loopback = address.Contains(":") ? address : address + ":" + o.Port;
                 }
-                var entries = JoinList.Build(SteamRooms.Current, ModInfo.Version, CoopRuntime.RememberedRoom, loopback, English);
+                var entries = JoinList.Build(SteamRooms.Current, Core.Session.SessionConfig.RoomVersion, CoopRuntime.RememberedRoom, loopback, English);
                 if (entries.Length == _entries.Length && entries.Zip(_entries, (a, b) => a.Text == b.Text && a.Enabled == b.Enabled && a.Lobby == b.Lobby).All(same => same)) return;
                 _entries = entries;
                 item = entries.Select((e, i) => new MenuItem(i, e.Text) { locked = !e.Enabled }).ToArray();

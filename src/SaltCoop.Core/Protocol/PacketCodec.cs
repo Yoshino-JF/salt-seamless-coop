@@ -7,7 +7,7 @@ namespace SaltCoop.Core.Protocol
     /// <summary>Wire format: magic bytes, type byte, then little-endian fields. Strings are UTF-8 with a ushort length.</summary>
     public static class PacketCodec
     {
-        public const ushort ProtocolVersion = 15;
+        public const ushort ProtocolVersion = 18;
 
         private const byte Magic0 = 0x53;
         private const byte Magic1 = 0x43;
@@ -20,6 +20,7 @@ namespace SaltCoop.Core.Protocol
             PlayerLook = 9, MonsterStates = 10, MonsterGone = 11, HitReport = 12, ParryReport = 13, ExecutionReport = 14, SpawnRequest = 15,
             WorldSnapshot = 16, SanctuaryState = 17, WorldFlags = 18, SequenceFired = 19, HostAbilities = 20, RefreshRequest = 21, WorldFlagsReset = 22,
             ItemsTaken = 23, FixedDrop = 24, KillShare = 25, BossFight = 26, BossDeath = 27, MimicOpened = 28, GuardStates = 29, Dropped = 30, NpcTalk = 31,
+            PrayerCast = 32, BossRescue = 33,
         }
 
         public static byte[] Encode(IMessage m)
@@ -72,6 +73,7 @@ namespace SaltCoop.Core.Protocol
                         w.Write(x.Platform);
                         w.Write(x.RelX);
                         w.Write(x.RelY);
+                        w.Write(x.UpsideDown);
                         break;
                     case PlayerJoined x:
                         w.Write((byte)PacketType.PlayerJoined);
@@ -228,10 +230,24 @@ namespace SaltCoop.Core.Protocol
                         w.Write(x.PlayerId);
                         w.Write(x.Dialog);
                         break;
+                    case PrayerCast x:
+                        w.Write((byte)PacketType.PrayerCast);
+                        w.Write(x.FromPlayer);
+                        w.Write(x.Prayer);
+                        w.Write(x.X);
+                        w.Write(x.Y);
+                        w.Write(x.Scale);
+                        break;
                     case MimicOpened x:
                         w.Write((byte)PacketType.MimicOpened);
                         w.Write(x.PlayerId);
                         w.Write(x.NetId);
+                        break;
+                    case BossRescue x:
+                        w.Write((byte)PacketType.BossRescue);
+                        w.Write(x.Target);
+                        w.Write(x.Caster);
+                        w.Write(x.Ticket);
                         break;
                     case BossDeath x:
                         w.Write((byte)PacketType.BossDeath);
@@ -244,6 +260,8 @@ namespace SaltCoop.Core.Protocol
                         w.Write(x.BossNetId);
                         w.Write(x.X);
                         w.Write(x.Y);
+                        w.Write(x.UpsideDown);
+                        w.Write(x.Airborne);
                         break;
                     case KillShare x:
                         w.Write((byte)PacketType.KillShare);
@@ -302,7 +320,7 @@ namespace SaltCoop.Core.Protocol
                     return new Heartbeat(r.ReadUInt32());
                 case PacketType.PlayerState:
                     return new PlayerState(r.ReadByte(), r.ReadUInt32(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle(),
-                        r.ReadSByte(), r.ReadInt32(), ReadString(r), r.ReadSingle(), r.ReadInt32(), r.ReadSingle(), r.ReadInt16(), r.ReadSingle(), r.ReadSingle());
+                        r.ReadSByte(), r.ReadInt32(), ReadString(r), r.ReadSingle(), r.ReadInt32(), r.ReadSingle(), r.ReadInt16(), r.ReadSingle(), r.ReadSingle(), r.ReadBoolean());
                 case PacketType.PlayerJoined:
                     return new PlayerJoined(r.ReadByte(), ReadString(r));
                 case PacketType.PlayerLeft:
@@ -387,15 +405,23 @@ namespace SaltCoop.Core.Protocol
                     var taken = ReadStrings(r, ItemsTaken.MaxItems);
                     // A fixed item always has a flag; without one there is nothing to share or to grant once.
                     return taken == null || takenFlag.Length == 0 ? null : new ItemsTaken(takenBy, takenFlag, taken);
+                case PacketType.BossRescue:
+                    var rescue = new BossRescue(r.ReadByte(), r.ReadByte(), r.ReadUInt32());
+                    if (!rescue.Valid) return null;
+                    return rescue;
                 case PacketType.BossDeath:
                     return new BossDeath(r.ReadByte());
                 case PacketType.NpcTalk:
                     return new NpcTalk(r.ReadByte(), r.ReadInt16());
+                case PacketType.PrayerCast:
+                    var prayer = new PrayerCast(r.ReadByte(), r.ReadByte(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                    if (!prayer.Valid) return null;
+                    return prayer;
                 case PacketType.MimicOpened:
                     return new MimicOpened(r.ReadByte(), r.ReadUInt16());
                 case PacketType.BossFight:
                     var kind = r.ReadByte();
-                    var fight = new BossFight((BossFightKind)kind, r.ReadByte(), r.ReadUInt16(), r.ReadSingle(), r.ReadSingle());
+                    var fight = new BossFight((BossFightKind)kind, r.ReadByte(), r.ReadUInt16(), r.ReadSingle(), r.ReadSingle(), r.ReadBoolean(), r.ReadBoolean());
                     return Enum.IsDefined(typeof(BossFightKind), kind) ? fight : null;
                 case PacketType.KillShare:
                     return new KillShare(r.ReadUInt16(), r.ReadInt16(), r.ReadBoolean());

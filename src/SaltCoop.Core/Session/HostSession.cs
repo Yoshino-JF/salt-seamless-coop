@@ -47,7 +47,9 @@ namespace SaltCoop.Core.Session
         public event Action<SanctuaryState, byte> SanctuaryReceived;
         public event Action<RefreshRequest> RefreshRequested;
         public event Action<ItemsTaken> ItemsTakenReceived;
+        public event Action<PrayerCast> PrayerReceived;
         public event Action<BossDeath> BossDeathReceived;
+        public event Action<BossRescue> RescueRequested;
         public event Action<MimicOpened> MimicOpenedReceived;
         /// <summary>A guest's talk with an NPC began or ended (also when it left the session talking).</summary>
         public event Action<NpcTalk> NpcTalkChanged;
@@ -193,7 +195,9 @@ namespace SaltCoop.Core.Session
                 case SanctuaryState _:
                 case RefreshRequest _:
                 case ItemsTaken _:
+                case PrayerCast _:
                 case BossDeath _:
+                case BossRescue _:
                 case MimicOpened _:
                     // A host back at the title screen has no world to write these into, and must not relay them either.
                     if (_isWorldReady()) HandleWorld(peer, message);
@@ -241,11 +245,19 @@ namespace SaltCoop.Core.Session
                 case RefreshRequest refresh:
                     if (refresh.PlayerId == peer.Id) RefreshRequested?.Invoke(refresh);
                     break;
+                case BossRescue rescue:
+                    if (rescue.FromGuest(peer.Id)) RescueRequested?.Invoke(rescue);
+                    break;
                 case BossDeath death:
                     if (death.PlayerId == peer.Id) BossDeathReceived?.Invoke(death);
                     break;
                 case MimicOpened mimic:
                     if (mimic.PlayerId == peer.Id) MimicOpenedReceived?.Invoke(mimic);
+                    break;
+                case PrayerCast prayer:
+                    if (prayer.FromPlayer != peer.Id) return;
+                    Broadcast(prayer, SendMode.Reliable, peer);
+                    PrayerReceived?.Invoke(prayer);
                     break;
                 case ItemsTaken taken:
                     if (taken.FromPlayer != peer.Id) return;

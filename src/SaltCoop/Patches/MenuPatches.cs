@@ -22,6 +22,11 @@ namespace SaltCoop.Patches
             harmony.Patch(AccessTools.Method(typeof(NameCharacter), "UpdateName"),
                 new HarmonyMethod(typeof(NameTyping), nameof(NameTyping.UpdatePrefix)),
                 new HarmonyMethod(typeof(NameTyping), nameof(NameTyping.UpdatePostfix)));
+            // Going to a teammate from the system menu, anywhere: see TeammateTravel.
+            harmony.Patch(AccessTools.Method(typeof(MenuLevel), "Update"),
+                new HarmonyMethod(typeof(TeammateTravel), nameof(TeammateTravel.PauseUpdatePrefix)));
+            harmony.Patch(AccessTools.Method(typeof(Pause), "Select"),
+                new HarmonyMethod(typeof(TeammateTravel), nameof(TeammateTravel.PauseSelectPrefix)));
             harmony.Patch(AccessTools.Method(typeof(ProjectTower.gamestate.LogoRender), "Update"),
                 postfix: new HarmonyMethod(typeof(CoopMenu), nameof(CoopMenu.LogoPostfix)));
         }

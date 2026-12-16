@@ -42,13 +42,14 @@ namespace SaltCoop.Core.World
     public enum TravelRefusal { None, BossFight, NoTeammate, TeammateDown }
 
     /// <summary>
-    /// Going to a teammate from a sanctuary's altar (design 5.2, recon M2): not during a boss fight, where everyone is
-    /// kept in the arena, and not to a teammate who is gone or down.
+    /// Going to a teammate, from a sanctuary's altar (design 5.2, recon M2) or the game's system menu: not into or out
+    /// of a boss fight, where everyone is kept in the arena, and not to a teammate who is gone or down. Within a fight
+    /// both are in it is allowed.
     /// </summary>
     public static class TeammateTravelRules
     {
-        public static TravelRefusal Check(bool bossFight, bool teammateKnown, bool teammateDown) =>
-            bossFight ? TravelRefusal.BossFight : !teammateKnown ? TravelRefusal.NoTeammate : teammateDown ? TravelRefusal.TeammateDown : TravelRefusal.None;
+        public static TravelRefusal Check(bool bossFight, bool teammateKnown, bool teammateDown, bool bothInTheFight = false) =>
+            bossFight && !bothInTheFight ? TravelRefusal.BossFight : !teammateKnown ? TravelRefusal.NoTeammate : teammateDown ? TravelRefusal.TeammateDown : TravelRefusal.None;
 
         /// <summary>
         /// The altar menu with one item per teammate put in before its last item: which teammate a selection means (-1:

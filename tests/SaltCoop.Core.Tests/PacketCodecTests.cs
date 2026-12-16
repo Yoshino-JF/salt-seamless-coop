@@ -12,12 +12,19 @@ namespace SaltCoop.Core.Tests
         {
             new Hello(1, "0.1.0", "ff5247", "pw-hash", "主人", 123456u, true),
             new Welcome(3, 4, 30),
+            new BossRescue(1, MonsterState.NoPlayer, 0),
+            new BossRescue(0, MonsterState.NoPlayer, 20),
+            new BossRescue(2, 0, 20),
             new Dropped(),
+            new PrayerCast(2, 6, -325.5f, 900f, 1.75f),
             new Reject(RejectReason.RoomFull),
             new Reject(RejectReason.BossFightInProgress),
             new Heartbeat(4000000000u),
             new PlayerState(2, 77, 66308.5f, -47168f, 1.5f, -2f, -1, 3, "ladderup", 0.25f, 4, 91f),
             new PlayerState(2, 78, 5000f, 27840f, 0f, 0f, 1, 0, "idle", 0f, 0, 91f, 3, -120.5f, -64f),
+            new PlayerState(1, 79, 200f, 300f, 0, 0, 1, 1, "fly", 0, 0, 80, upsideDown: true),
+            new BossFight(BossFightKind.Start, 17, 36, 100f, 200f, upsideDown: true),
+            new BossFight(BossFightKind.Start, 17, 36, 100f, 200f, airborne: true),
             new PlayerJoined(1, "大肥鱼"),
             new PlayerLeft(1),
             new Bye(),
@@ -113,9 +120,42 @@ namespace SaltCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolVersion_Is15()
+        public void ProtocolVersion_Is18()
         {
-            Assert.Equal(15, PacketCodec.ProtocolVersion);
+            Assert.Equal(18, PacketCodec.ProtocolVersion);
+        }
+
+        [Fact]
+        public void Rescue_RejectsInvalidPlayersAndMissingTickets()
+        {
+            foreach (var m in new[] { new BossRescue(1, 1, 4), new BossRescue(1, 2, 0),
+                new BossRescue(1, 4, 2), new BossRescue(4, 1, 4) })
+                Assert.False(PacketCodec.TryDecode(PacketCodec.Encode(m), out _));
+        }
+
+        [Fact]
+        public void Prayers_RejectUnknownIdsBadCoordinatesAndScaling()
+        {
+            foreach (var cast in new[] {
+                new PrayerCast(4, 4, 0, 0, 1), new PrayerCast(0, 42, 0, 0, 1),
+                new PrayerCast(0, 4, float.NaN, 0, 1), new PrayerCast(0, 4, 0, float.PositiveInfinity, 1),
+                new PrayerCast(0, 4, 0, 0, 0), new PrayerCast(0, 6, 0, 0, float.NaN), new PrayerCast(0, 6, 0, 0, 1000) })
+                Assert.False(PacketCodec.TryDecode(PacketCodec.Encode(cast), out _));
+        }
+
+        [Theory]
+        [InlineData(4, 50, 5, 100, 5)]
+        [InlineData(5, 100, 10, 135, 10)]
+        [InlineData(6, 150, 50, 180, 15)]
+        [InlineData(33, 0, 50, 0, 50)]
+        public void Prayer_UsesPartnerValuesAndCasterScale(byte id, float hp, float wounds, float enhancedHp, float enhancedWounds)
+        {
+            var cast = new PrayerCast(0, id, 100, -90, 1.5f);
+            Assert.True(cast.InRange(279, 150));
+            Assert.False(cast.InRange(280, 150));
+            Assert.False(cast.InRange(100, -391));
+            Assert.Equal((hp * 1.5f, wounds * 1.5f), cast.Recovery(false, 200f));
+            Assert.Equal((enhancedHp * 1.5f, enhancedWounds * 1.5f), cast.Recovery(true, 200f));
         }
 
         [Fact]

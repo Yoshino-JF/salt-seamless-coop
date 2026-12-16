@@ -3,11 +3,20 @@
 param([int]$Phase = 2, [string]$Version = '', [switch]$Release)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$bin = Join-Path $root 'src\SaltCoop\bin\Debug'
+$bin = Join-Path $root $(if ($Release) { 'src\SaltCoop\bin\Release' } else { 'src\SaltCoop\bin\Debug' })
+if ($Release) {
+    $Phase = 7
+    $built = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $bin 'SaltCoop.exe')).FileVersion
+    if (!$Version -or $built -ne "$Version.0") { throw "Release version $Version does not match executable $built" }
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $bin 'SaltCoop.Core.dll')).FileVersion -ne $built) { throw 'Core version mismatch' }
+}
 $name = if ($Release) { "SaltCoop-v$Version" } elseif ($Version) { "SaltCoop-phase$Phase-v$Version" } else { "SaltCoop-phase$Phase" }
 $stage = Join-Path $root "dist\$name"
 $zip = Join-Path $root "dist\$name.zip"
 $allowed = 'SaltCoop.exe', 'SaltCoop.exe.config', 'SaltCoop.Core.dll', '0Harmony.dll'
+if ($Release -and ((Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath "$zip.sha256"))) {
+    throw "Release $Version already exists. Preserve it and build a new version."
+}
 
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
@@ -50,4 +59,11 @@ $forbidden = @($names | Where-Object { $_ -match '(?i)^(salt\.exe|MonoGame|Sharp
 Write-Host ($names -join "`n")
 if ($Release -and @($names | Where-Object { $_ -match '(?i)^dev-|\.dev$' }).Count) { Write-Host 'FAIL: test tools in a release package'; exit 1 }
 if ($forbidden.Count) { Write-Host "FAIL: game files in package: $($forbidden -join ', ')"; exit 1 }
+if ($Release) {
+    $expected = $allowed + @('readme.txt', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt')
+    if (Compare-Object $expected $names -CaseSensitive) { throw 'Unexpected release contents' }
+    $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $([IO.Path]::GetFileName($zip))" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
+    Write-Host "SHA256 $hash"
+}
 Write-Host 'PASS'

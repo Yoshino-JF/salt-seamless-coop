@@ -64,6 +64,18 @@ namespace SaltCoop.Core.Tests
         public void Check_DuringABossFight_Refused() =>
             Assert.Equal(TravelRefusal.BossFight, TeammateTravelRules.Check(bossFight: true, teammateKnown: true, teammateDown: false));
 
+        /// <summary>
+        /// Both in the same fight: going to the teammate keeps the player in the arena, and is the way out for one who is
+        /// stuck there (players' reports on 0.8.2).
+        /// </summary>
+        [Fact]
+        public void Check_ToATeammateInTheSameFight_Allowed() =>
+            Assert.Equal(TravelRefusal.None, TeammateTravelRules.Check(bossFight: true, teammateKnown: true, teammateDown: false, bothInTheFight: true));
+
+        [Fact]
+        public void Check_ToADownedTeammateInTheSameFight_Refused() =>
+            Assert.Equal(TravelRefusal.TeammateDown, TeammateTravelRules.Check(bossFight: true, teammateKnown: true, teammateDown: true, bothInTheFight: true));
+
         [Fact]
         public void Check_TeammateGone_Refused() =>
             Assert.Equal(TravelRefusal.NoTeammate, TeammateTravelRules.Check(bossFight: false, teammateKnown: false, teammateDown: false));

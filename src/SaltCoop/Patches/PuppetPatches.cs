@@ -16,6 +16,9 @@ namespace SaltCoop.Patches
         {
             harmony.Patch(AccessTools.Method(typeof(Character), "Update", new[] { typeof(float) }),
                 new HarmonyMethod(typeof(PuppetPatches), nameof(CharacterUpdatePrefix)));
+            harmony.Patch(AccessTools.Method(typeof(Character), "Draw", new[] { typeof(bool) }),
+                new HarmonyMethod(typeof(PuppetPatches), nameof(DrawPrefix)),
+                finalizer: new HarmonyMethod(typeof(PuppetPatches), nameof(DrawFinalizer)));
             harmony.Patch(AccessTools.Method(typeof(PlayerMgr), "MoveCoopCharToMainChar"),
                 new HarmonyMethod(typeof(PuppetPatches), nameof(TetherPrefix)));
 
@@ -27,6 +30,20 @@ namespace SaltCoop.Patches
                 if (CoopRuntime.Options.SmokeGuard)
                     harmony.Patch(AccessTools.Method(typeof(CharAI), "Update"), postfix: new HarmonyMethod(typeof(SmokeDriver), nameof(SmokeDriver.GuardPostfix)));
             }
+        }
+
+        // GameStateManager scans every character's gravity to decide whether local obelisks
+        // are active. Give an inverted puppet its owner's gravity only while it is drawn.
+        private static void DrawPrefix(Character __instance, out bool __state)
+        {
+            __state = __instance.playerIdx >= 0 && CoopRuntime.Puppets?.DrawUpsideDown(__instance) == true
+                && !__instance.buffs.GetUpsideDown();
+            if (__state) TeammateTravel.SetGravity(__instance, true);
+        }
+
+        private static void DrawFinalizer(Character __instance, bool __state)
+        {
+            if (__state) TeammateTravel.SetGravity(__instance, false);
         }
 
         private static bool CharacterUpdatePrefix(Character __instance, float frameTime)
@@ -169,6 +186,12 @@ namespace SaltCoop.Patches
             {
                 __instance.keyRightRun = walkRight;
                 __instance.keyLeftRun = !walkRight;
+                return;
+            }
+            if (SmokeWorld.Jumping)
+            {
+                __instance.keyJump = ___c.state == 0;
+                __instance.keyJumpHold = true;
                 return;
             }
             if (o.SmokeAttack || SmokeWorld.AttackOn)

@@ -51,6 +51,7 @@ namespace SaltCoop.Game
             PollRequests();
             if (_useAt > 0 && _now >= _useAt) UseNow();
             if (_hopBackAt > 0 && _now >= _hopBackAt) HopBack();
+            if (_watchUntil > 0) PuppetWatch();
         }
 
         private static void PollRequests()
@@ -67,7 +68,7 @@ namespace SaltCoop.Game
                          }),
                          // key-check holds a key name to ask the inventory for, as a door would.
                          ("key-check", CheckKey),
-                         ("hurt-near", HurtNear), ("kill-near", KillNear), ("kill-boss", BossFights.KillBossForTest), ("hurt-boss", text => BossFights.HurtBossesForTest(float.Parse(text, System.Globalization.CultureInfo.InvariantCulture))), ("spectate-step", SpectateStep), ("god-overkill", _ => GodOverkill()), ("god-on", _ => ProjectTower.debug.DebugMgr.godMode = true), ("attack-on", _ => AttackOn = true), ("stand", _ => Staged = true), ("god-off", _ => ProjectTower.debug.DebugMgr.godMode = false), ("kill-spawned", _ => KillSpawned()), ("remove-near", RemoveNear), ("probe", Probe), ("wallet", _ => Wallet()), ("owe-salt", OweSalt),
+                         ("hurt-near", HurtNear), ("kill-near", KillNear), ("kill-boss", BossFights.KillBossForTest), ("hurt-boss", text => BossFights.HurtBossesForTest(float.Parse(text, System.Globalization.CultureInfo.InvariantCulture))), ("spectate-step", SpectateStep), ("god-overkill", _ => GodOverkill()), ("god-on", _ => ProjectTower.debug.DebugMgr.godMode = true), ("attack-on", _ => AttackOn = true), ("stand", _ => Staged = true), ("jump-on", _ => { Staged = true; Jumping = true; }), ("pit-fall", _ => PitFall()), ("jump-off", _ => Jumping = false), ("god-off", _ => ProjectTower.debug.DebugMgr.godMode = false), ("kill-spawned", _ => KillSpawned()), ("remove-near", RemoveNear), ("probe", Probe), ("wallet", _ => Wallet()), ("owe-salt", OweSalt),
                          // dev-near holds a fixture kind, optionally "|sack": jump to the nearest one still to take.
                          // use-near opens the chest or sack beside the player, or picks up the pickup there, as Use does.
                          ("dev-near", DevNear), ("boss-list", _ => BossList()), ("monster-list", _ => MonsterList()), ("target-guest", _ => SmokeDriver.TargetGuest = true), ("use-near", _ => UseNear()), ("carry", Carry),
@@ -101,6 +102,21 @@ namespace SaltCoop.Game
                          ("ending-state", _ => EndingState("asked")),
                          // altar-travel: the altar menu is built and its first "go to a teammate" item is taken.
                          ("altar-travel", _ => AltarTravel()),
+                         // pause-open: the inventory is opened at the game's system menu, as taking its cog does.
+                         // pause-travel: that menu's first "go to a teammate" item is taken.
+                         ("pause-open", _ => PauseOpen()), ("pause-travel", _ => PauseTravel()),
+                         ("prayer", CastPrayer),
+                         ("chant-rescue", _ => ChantRescue()),
+                         // puppet-watch holds "seconds,floorY": for that long, how high and low each teammate's figure is
+                         // drawn, and in how many frames it is drawn below that floor.
+                         ("puppet-watch", text =>
+                         {
+                             var parts = text.Split(',');
+                             var inv = System.Globalization.CultureInfo.InvariantCulture;
+                             Watched.Clear();
+                             _watchFloor = float.Parse(parts[1], inv);
+                             _watchUntil = _now + double.Parse(parts[0], inv);
+                         }),
                          // Story NPCs: npc-spawn holds a monster name (one of the game's NPCs) to put beside the player;
                          // npc-talk uses the nearest one as the Use key does; npc-end closes the dialog; npc-store holds a
                          // dialog's store script ("takehelm"); flag-set sets a flag as a dialog line does.
@@ -432,6 +448,9 @@ namespace SaltCoop.Game
         /// <summary>A request placed the player for a scene (dev-near, use-near): the unattended patrol stops.</summary>
         public static bool Staged { get; private set; }
 
+        /// <summary>Test builds (smoke request jump-on): the local player jumps on the spot, again as soon as it lands.</summary>
+        public static bool Jumping { get; private set; }
+
         /// <summary>The animations of a monster whose frames fire any of these triggers (a part's index is 1000 + trigger).</summary>
         private static string[] AnimsWithTrigs(MonsterDef def, params int[] trigs)
         {
@@ -485,6 +504,47 @@ namespace SaltCoop.Game
         }
 
         /// <summary>Every boss on the map: where it stands, whether it is beaten, what its monster can do; and every arena.</summary>
+        private const int DeadlyGround = 4;
+
+        /// <summary>The map's deadly ground cells (a pit's floor: landing on one kills) around a point, as cell tops.</summary>
+        private static List<Microsoft.Xna.Framework.Vector2> DeadlyCells(Microsoft.Xna.Framework.Vector2 at, float halfW, float halfH)
+        {
+            var found = new List<Microsoft.Xna.Framework.Vector2>();
+            var map = MapMgr.map;
+            if (map?.col == null) return found;
+            for (var cx = System.Math.Max(0, (int)((at.X - halfW) / 64f)); cx <= (int)((at.X + halfW) / 64f) && cx < map.xUnits; cx++)
+            {
+                for (var cy = System.Math.Max(1, (int)((at.Y - halfH) / 32f)); cy <= (int)((at.Y + halfH) / 32f) && cy < map.yUnits; cy++)
+                {
+                    if (map.col[cx, cy].col == DeadlyGround && map.col[cx, cy - 1].col == 0) found.Add(new Microsoft.Xna.Framework.Vector2(cx * 64f + 32f, cy * 32f));
+                }
+            }
+            return found;
+        }
+
+        /// <summary>
+        /// Test builds (smoke request pit-fall): the local player is put a little above the nearest pit floor and falls
+        /// onto it, as a player knocked or stepping into a pit does; the game kills it there.
+        /// </summary>
+        private static void PitFall()
+        {
+            var me = GameStateManager.GetMainCharacter();
+            if (me == null) return;
+            var pits = DeadlyCells(me.loc, 4000f, 2500f);
+            if (pits.Count == 0)
+            {
+                CoopRuntime.Log.Event("smoke_pit", new { found = false });
+                return;
+            }
+            var pit = pits.OrderBy(v => Microsoft.Xna.Framework.Vector2.Distance(v, me.loc)).First();
+            var from = me.loc;
+            me.loc = pit + new Microsoft.Xna.Framework.Vector2(0f, -200f);
+            me.traj = new Microsoft.Xna.Framework.Vector2(0f, 600f);
+            me.state = 1;
+            Staged = true;
+            CoopRuntime.Log.Event("smoke_pit", new { found = true, x = pit.X, y = pit.Y, fromX = from.X, fromY = from.Y, arena = MapMgr.map.triggerMgr.GetActiveArenaIdx(pit, false) });
+        }
+
         private static void BossList()
         {
             var p = GameStateManager.GetMainPlayer();
@@ -512,6 +572,7 @@ namespace SaltCoop.Game
                 CoopRuntime.Log.Event("boss_arena", new
                 {
                     idx = i, x = a.GetLoc().X, y = a.GetLoc().Y, bossCount = a.bossCount, flags = a.bossFlag.Take(a.bossCount).ToArray(),
+                    halfW = a.GetScale().X, halfH = a.GetScale().Y, deadly = DeadlyCells(a.GetLoc(), a.GetScale().X + 640f, a.GetScale().Y + 1600f).Count,
                     monsters = a.bossMonsterIdx.Take(a.bossCount).Select(m => m >= 0 && m < MonsterCatalog.catalog.Length ? MonsterCatalog.catalog[m].name : null).ToArray(),
                 });
             }
@@ -777,6 +838,13 @@ namespace SaltCoop.Game
         /// <summary>At the title screen: title-load holds a slot to open, as picking it in the menu does.</summary>
         public static void PollTitleRequests()
         {
+            // A new character on request, for runs that time a guest's coming in against what the host is doing.
+            var make = Path.Combine(CoopRuntime.Profile.LogDir, "new-character.request");
+            if (File.Exists(make))
+            {
+                File.Delete(make);
+                NewCharacterJoin.SmokeAsked = true;
+            }
             var file = Path.Combine(CoopRuntime.Profile.LogDir, "title-load.request");
             if (!File.Exists(file)) return;
             var text = File.ReadAllText(file).Trim();
@@ -984,6 +1052,87 @@ namespace SaltCoop.Game
             menu.Select(p);
         }
 
+        // Exercise the original method and its network postfix without requiring a particular character build.
+        private static void CastPrayer(string text)
+        {
+            var me = GameStateManager.GetMainCharacter();
+            var aura = AccessTools.TypeByName("ProjectTower.particles.particles.magic.HealAura");
+            var particle = new ProjectTower.particles.Particle(0, 0) { flags = int.Parse(text), owner = me.ID, loc = me.loc };
+            AccessTools.Method(aura, "CastPrayer").Invoke(System.Activator.CreateInstance(aura, true),
+                new object[] { particle, GameStateManager.GetMainPlayer() });
+        }
+
+        // Test profile only. Equip the game's actual prayer and start its normal chant, including the slot gate.
+        private static void ChantRescue()
+        {
+            var me = GameStateManager.GetMainCharacter();
+            var p = GameStateManager.GetMainPlayer();
+            var spell = LootEdit.loot.LootCatalog.category[5].loot.First(l => l != null && l.type == 5 && l.flags == 42);
+            var item = new InvLoot();
+            item.InitFromName(spell.name);
+            var slot = (int)InvAdd.Invoke(p.playerInv, new object[] { item, true, 1 });
+            var equipment = me.equipment;
+            equipment.incantation[0].SetFromInventory(slot, me);
+            equipment.selectedUseRow = 1;
+            equipment.selIncantation = 0;
+            var original = p.stats.itemClass[25];
+            try
+            {
+                p.stats.itemClass[25] = (int)spell.values[0];
+                me.update.items.StartUseItem();
+                CoopRuntime.Log.Event("smoke_rescue_chant", new { anim = me.anim.animName, eligible = BossFights.CanRescue });
+            }
+            finally { p.stats.itemClass[25] = original; }
+        }
+
+        private static double _watchUntil = -1;
+        private static float _watchFloor;
+        private static readonly Dictionary<byte, (int frames, int below, float lowest, float highest)> Watched = new Dictionary<byte, (int, int, float, float)>();
+
+        private static void PuppetWatch()
+        {
+            if (CoopRuntime.Puppets == null) return;
+            foreach (var (id, c) in CoopRuntime.Puppets.LiveCharactersById)
+            {
+                var w = Watched.TryGetValue(id, out var known) ? known : (0, 0, float.MinValue, float.MaxValue);
+                // Down is the bigger number.
+                Watched[id] = (w.Item1 + 1, w.Item2 + (c.loc.Y > _watchFloor + 2f ? 1 : 0), System.Math.Max(w.Item3, c.loc.Y), System.Math.Min(w.Item4, c.loc.Y));
+            }
+            if (_now < _watchUntil) return;
+            _watchUntil = -1;
+            foreach (var w in Watched)
+                CoopRuntime.Log.Event("puppet_watch", new { id = (int)w.Key, w.Value.frames, w.Value.below, w.Value.lowest, w.Value.highest, floor = _watchFloor });
+        }
+
+        private static void PauseOpen()
+        {
+            var p = GameStateManager.GetMainPlayer();
+            if (p == null) return;
+            p.playerInv.active = true;
+            p.playerInv.pickMode = 0;
+            p.playerInv.selCategory = 9;
+            p.playerInv.invPicker.Activate(26, null);
+            p.menuMgr.curLev = 17;
+            p.menuMgr.transMode = 2;
+            p.menuMgr.transFrame = 0.1f;
+            p.menuMgr.menuLevel[17].alpha = 0f;
+            CoopRuntime.Log.Event("smoke_pause_open");
+        }
+
+        private static void PauseTravel()
+        {
+            var p = GameStateManager.GetMainPlayer();
+            if (p == null) return;
+            var menu = p.menuMgr.menuLevel[17];
+            var texts = menu.item.Select(i => i.str[0].ToString()).ToArray();
+            var at = System.Array.FindIndex(texts, t => t.StartsWith("Travel to ") || t.StartsWith("\u4f20\u9001\u5230 "));
+            CoopRuntime.Log.Event("smoke_pause_travel", new { items = texts, at, open = p.playerInv.active });
+            if (at < 0) return;
+            menu.selected = at;
+            menu.Select(p, 0);
+            CoopRuntime.Log.Event("smoke_pause_closed", new { open = p.playerInv.active });
+        }
+
         private static void EndingTry()
         {
             var p = GameStateManager.GetMainPlayer();
@@ -1095,6 +1244,14 @@ namespace SaltCoop.Game
             {
                 salt = p.salt, pendingSalt = pending, owed = p.saltTiedUp, ownerX = p.saltOwnerVec.X, gold = p.gold, x = me?.loc.X ?? 0f, y = me?.loc.Y ?? 0f,
                 arena = me == null ? -1 : MapMgr.map.triggerMgr.GetActiveArenaIdx(me.loc), hp = me?.hp ?? 0f,
+                will = me?.buffs.GetWillBuff() ?? 0f,
+                // Where it stands in the map's collision grid: the cell at its feet, the cell its body is in (solid = buried),
+                // and the ground below.
+                state = me?.state ?? -1, anim = me?.anim.animName, velY = me?.traj.Y ?? 0f,
+                feet = me == null ? -1 : ProjectTower.character.CharCols.GetCol(me.loc),
+                body = me == null ? -1 : ProjectTower.character.CharCols.GetCol(me.loc + new Microsoft.Xna.Framework.Vector2(0f, -48f)),
+                ground = me == null ? 0f : ProjectTower.character.CharCols.GetGround(me.loc + new Microsoft.Xna.Framework.Vector2(0f, -48f)),
+                mates = CoopRuntime.Puppets?.Teammates.Select(t => new { t.id, t.x, t.y, live = t.c != null }).ToArray(),
             });
         }
 

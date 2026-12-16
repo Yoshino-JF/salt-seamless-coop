@@ -46,9 +46,11 @@ namespace SaltCoop.Core.Session
         public event Action<SanctuaryState> SanctuaryReceived;
         public event Action<HostAbilities> AbilitiesReceived;
         public event Action<ItemsTaken> ItemsTakenReceived;
+        public event Action<PrayerCast> PrayerReceived;
         public event Action<FixedDrop> FixedDropReceived;
         public event Action<KillShare> KillShareReceived;
         public event Action<BossFight> BossFightReceived;
+        public event Action<BossRescue> RescueReceived;
         /// <summary>Another player's talk with an NPC began or ended; or, about this player with -1, its own was refused.</summary>
         public event Action<NpcTalk> NpcTalkReceived;
 
@@ -89,7 +91,7 @@ namespace SaltCoop.Core.Session
             _now = now;
             if (_lastHeard == null) _lastHeard = now;
             _transport.Tick(now);
-            while (_transport.TryReceive(out var from, out var data))
+            while (!_ended && _transport.TryReceive(out var from, out var data))
             {
                 if (from != PeerId.Host) continue;
                 if (PacketCodec.TryDecode(data, out var message)) Handle(message);
@@ -130,6 +132,14 @@ namespace SaltCoop.Core.Session
             if (LocalPlayerId != null && AsksForWorld && World.Current == null)
             {
                 if (_welcomedAt == null) _welcomedAt = _lastWorldAsk = now;
+                // A live Steam route can keep delivering heartbeats and Welcomes without a usable world.
+                // Retire the link and let the title-screen search create a fresh session.
+                if (now - _welcomedAt.Value >= Math.Max(30, _hostWait))
+                {
+                    Leave();
+                    ConnectFailed?.Invoke();
+                    return;
+                }
                 if (now - _lastWorldAsk.Value >= _config.HelloRetrySeconds)
                 {
                     _lastWorldAsk = now;
@@ -193,9 +203,21 @@ namespace SaltCoop.Core.Session
             if (!_ended && LocalPlayerId != null) _transport.Send(PeerId.Host, PacketCodec.Encode(new MimicOpened(LocalPlayerId.Value, netId)), SendMode.Reliable);
         }
 
+        public void SendRescue(BossRescue request)
+        {
+            if (!_ended && LocalPlayerId.HasValue && request.FromGuest(LocalPlayerId.Value))
+                _transport.Send(PeerId.Host, PacketCodec.Encode(request), SendMode.Reliable);
+        }
+
         public void SendBossDeath()
         {
             if (!_ended && LocalPlayerId != null) _transport.Send(PeerId.Host, PacketCodec.Encode(new BossDeath(LocalPlayerId.Value)), SendMode.Reliable);
+        }
+
+        public void SendPrayer(PrayerCast prayer)
+        {
+            if (!_ended && LocalPlayerId == prayer.FromPlayer && prayer.Valid)
+                _transport.Send(PeerId.Host, PacketCodec.Encode(prayer), SendMode.Reliable);
         }
 
         public void SendItemsTaken(string flag, string[] items)
@@ -247,6 +269,7 @@ namespace SaltCoop.Core.Session
         private void Handle(IMessage message)
         {
             if (_ended) return;
+            if (LocalPlayerId == null && (message is Dropped || message is Bye)) return;
             _lastHeard = _now;
             if (_silent)
             {
@@ -321,6 +344,9 @@ namespace SaltCoop.Core.Session
                 case HostAbilities abilities:
                     AbilitiesReceived?.Invoke(abilities);
                     break;
+                case PrayerCast prayer:
+                    if (LocalPlayerId != null && prayer.FromPlayer != LocalPlayerId) PrayerReceived?.Invoke(prayer);
+                    break;
                 case ItemsTaken taken:
                     if (taken.FromPlayer != LocalPlayerId) ItemsTakenReceived?.Invoke(taken);
                     break;
@@ -329,6 +355,9 @@ namespace SaltCoop.Core.Session
                     break;
                 case KillShare kill:
                     KillShareReceived?.Invoke(kill);
+                    break;
+                case BossRescue rescue:
+                    if (LocalPlayerId.HasValue && rescue.Ticket != 0) RescueReceived?.Invoke(rescue);
                     break;
                 case BossFight fight:
                     BossFightReceived?.Invoke(fight);

@@ -104,6 +104,7 @@ namespace SaltCoop.Core.Protocol
         public readonly float AnimFrame;
         public readonly int AnimKey;
         public readonly float Hp;
+        public readonly bool UpsideDown;
 
         /// <summary>
         /// The moving platform (lift, boat) the player stands on, or -1, and where on it: platforms run on each machine
@@ -113,8 +114,9 @@ namespace SaltCoop.Core.Protocol
         public readonly float RelX, RelY;
 
         public PlayerState(byte playerId, uint sequence, float x, float y, float velX, float velY, sbyte face, int state,
-            string animName, float animFrame, int animKey, float hp, short platform = -1, float relX = 0f, float relY = 0f)
+            string animName, float animFrame, int animKey, float hp, short platform = -1, float relX = 0f, float relY = 0f, bool upsideDown = false)
         {
+            UpsideDown = upsideDown;
             Platform = platform;
             RelX = relX;
             RelY = relY;
@@ -135,7 +137,7 @@ namespace SaltCoop.Core.Protocol
         public bool Equals(PlayerState o) => o != null && PlayerId == o.PlayerId && Sequence == o.Sequence
             && X.Equals(o.X) && Y.Equals(o.Y) && VelX.Equals(o.VelX) && VelY.Equals(o.VelY) && Face == o.Face && State == o.State
             && AnimName == o.AnimName && AnimFrame.Equals(o.AnimFrame) && AnimKey == o.AnimKey && Hp.Equals(o.Hp)
-            && Platform == o.Platform && RelX.Equals(o.RelX) && RelY.Equals(o.RelY);
+            && Platform == o.Platform && RelX.Equals(o.RelX) && RelY.Equals(o.RelY) && UpsideDown == o.UpsideDown;
         public override bool Equals(object o) => Equals(o as PlayerState);
         public override int GetHashCode() => (PlayerId << 24) ^ (int)Sequence;
     }

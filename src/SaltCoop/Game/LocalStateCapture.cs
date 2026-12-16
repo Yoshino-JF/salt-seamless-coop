@@ -20,7 +20,7 @@ namespace SaltCoop.Game
                 rel = c.loc - platforms.platform[c.platform].segLoc;
             }
             return new PlayerState(playerId, sequence, c.loc.X, c.loc.Y, c.traj.X, c.traj.Y, (sbyte)c.face, c.state,
-                c.anim.animName ?? "idle", c.anim.frame, c.anim.key, c.hp, platform, rel.X, rel.Y);
+                c.anim.animName ?? "idle", c.anim.frame, c.anim.key, c.hp, platform, rel.X, rel.Y, c.buffs.GetUpsideDown());
         }
     }
 }

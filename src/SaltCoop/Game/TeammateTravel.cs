@@ -7,15 +7,17 @@ using ProjectTower.gamestate;
 using ProjectTower.player;
 using ProjectTower.player.dialog;
 using ProjectTower.player.dialog.levels;
+using SaltCoop.Core.Protocol;
 using SaltCoop.Core.World;
 
 namespace SaltCoop.Game
 {
     /// <summary>
     /// Going to a teammate (design 5.2, recon M2): a sanctuary's altar menu gets one item per teammate, before its last
-    /// one. Taking it puts the player where that teammate stands, as joining puts a guest beside the host. It is not the
-    /// game's own fast travel, which makes the destination the player's place to come back to after dying and refreshes
-    /// the world.
+    /// one, and so does the game's system menu (inventory, then the cog), after its own items: that one is at hand
+    /// anywhere, for a player who is lost or stuck. Taking it puts the player where that teammate stands, as joining
+    /// puts a guest beside the host. It is not the game's own fast travel, which makes the destination the player's
+    /// place to come back to after dying and refreshes the world.
     /// </summary>
     internal static class TeammateTravel
     {
@@ -66,17 +68,53 @@ namespace SaltCoop.Game
             return false;
         }
 
+        // The same for the system menu: its own items come first and keep their places.
+        private static readonly List<ProjectTower.menu.levels.MenuItem> PauseAdded = new List<ProjectTower.menu.levels.MenuItem>();
+        private static readonly List<byte> PauseIds = new List<byte>();
+        private static int _pauseOwn;
+
+        /// <summary>MenuLevel.Update prefix: the system menu shows one item per teammate now in the session.</summary>
+        public static void PauseUpdatePrefix(ProjectTower.menu.levels.MenuLevel __instance, Player p)
+        {
+            if (!(__instance is ProjectTower.menu.levels.Pause) || !IsLocal(p) || __instance.item == null) return;
+            var mates = CoopRuntime.Puppets == null ? new List<(byte id, string name)>()
+                : CoopRuntime.Puppets.Teammates.Select(t => (t.id, t.name)).ToList();
+            var shown = __instance.item.Count(PauseAdded.Contains);
+            if (shown == PauseAdded.Count && mates.Select(m => m.id).SequenceEqual(PauseIds)) return;
+            var items = __instance.item.Where(i => !PauseAdded.Contains(i)).ToList();
+            _pauseOwn = items.Count;
+            PauseAdded.Clear();
+            PauseIds.Clear();
+            foreach (var (id, name) in mates)
+            {
+                PauseAdded.Add(new ProjectTower.menu.levels.MenuItem(_pauseOwn + PauseIds.Count, (Chinese ? "\u4f20\u9001\u5230 " : "Travel to ") + name));
+                PauseIds.Add(id);
+            }
+            items.AddRange(PauseAdded);
+            __instance.item = items.ToArray();
+            if (__instance.selected >= items.Count) __instance.selected = 0;
+        }
+
+        /// <summary>Pause.Select prefix: a teammate's item is the mod's; the menu closes and the player goes.</summary>
+        public static bool PauseSelectPrefix(ProjectTower.menu.levels.Pause __instance, Player p)
+        {
+            var i = __instance.selected - _pauseOwn;
+            if (!IsLocal(p) || i < 0 || i >= PauseIds.Count || !PauseAdded.Contains(__instance.item[__instance.selected])) return true;
+            Go(PauseIds[i]);
+            p.playerInv.selCategory = 0;
+            p.playerInv.invPicker.active = false;
+            p.playerInv.active = false;
+            return false;
+        }
+
         /// <summary>Puts the local player where a teammate stands, or says why not.</summary>
         public static void Go(byte id)
         {
             var me = GameStateManager.GetMainCharacter();
             var puppets = CoopRuntime.Puppets;
             if (me == null || puppets == null) return;
-            var found = puppets.Teammates.Where(t => t.id == id).ToList();
-            var known = found.Count > 0;
-            var mate = known ? found[0] : default;
-            var down = known && mate.c != null && (mate.c.hp <= 0f || mate.c.dyingFrame > 0f);
-            var refusal = TeammateTravelRules.Check(BossFights.InFight, known, down);
+            var known = puppets.TryRealPlace(id, out var place);
+            var refusal = TeammateTravelRules.Check(BossFights.InFight, known, known && place.state.Hp <= 0f, known && BossFights.FightingWith(place.loc));
             if (refusal != TravelRefusal.None)
             {
                 StatusOverlay.Notice(refusal == TravelRefusal.BossFight ? "Boss \u6218\u671f\u95f4\u4e0d\u80fd\u4f20\u9001\u5230\u961f\u53cb\u8eab\u8fb9"
@@ -85,9 +123,39 @@ namespace SaltCoop.Game
                 return;
             }
             var from = me.loc;
-            me.loc = new Vector2(mate.x, mate.y);
-            me.traj = Vector2.Zero;
+            MoveToTeammate(me, place);
             CoopRuntime.Log.Event("teammate_travel", new { id, refused = (string)null, fromX = from.X, fromY = from.Y, x = me.loc.X, y = me.loc.Y });
+        }
+
+        public static void SetGravity(Character c, bool upsideDown) =>
+            NativeBuffs.Set(c.buffs, CharBuffs.CHAR_BUFF_UPSIDE_DOWN, upsideDown ? 30f : 0f);
+
+        private static bool OnLadder(string anim) => anim == "ladder" || anim == "ladderup" || anim == "ladderdown"
+            || anim == "ladderslide" || anim == "slided" || anim == "slidedstart";
+
+        public static void MoveToTeammate(Character me, (Vector2 loc, int platform, PlayerState state) place)
+        {
+            var s = place.state;
+            MoveTo(me, place.loc, s.UpsideDown, s.State == 1, place.platform, OnLadder(s.AnimName) ? (int?)s.Face : null);
+        }
+
+        // Follow PlayerMgr.MoveCoopCharToMainChar for gravity and ladder stance. Never replay
+        // the other player's attack or use the old platform (even Character.Draw writes its height).
+        public static void MoveTo(Character me, Vector2 at, bool upsideDown, bool airborne, int platform = -1, int? ladderFace = null)
+        {
+            if (me.buffs.GetUpsideDown() != upsideDown) SetGravity(me, upsideDown);
+            me.platform = platform;
+            me.loc = at;
+            me.traj = Vector2.Zero;
+            me.update.lastGroundedLoc = me.loc;
+            me.update.dropFrame = 0f;
+            var state = ladderFace.HasValue || (airborne && platform < 0) ? 1 : 0;
+            if (ladderFace.HasValue || OnLadder(me.anim.animName) || me.state != state)
+            {
+                me.state = state;
+                if (ladderFace.HasValue) me.face = ladderFace.Value;
+                me.anim.SetAnimation(ladderFace.HasValue ? "ladder" : state == 1 ? "fly" : "idle", true, false);
+            }
         }
     }
 }

@@ -52,7 +52,7 @@ namespace SaltCoop
             CoopRuntime.Options = options;
             CoopRuntime.Fingerprint = fingerprint;
             CoopRuntime.Log = new DiagLog(Path.Combine(profile.LogDir, "saltcoop.jsonl"));
-            CoopRuntime.Log.Event("boot", new { profile = options.Profile, gameDir, role = options.Role.ToString(), menu = options.MenuMode, version = ModInfo.Version, bossBonus = CoopRuntime.Config.BossHealthBonusPercent, hostWait = CoopRuntime.Config.HostWaitSeconds });
+            CoopRuntime.Log.Event("boot", new { profile = options.Profile, gameDir, role = options.Role.ToString(), menu = options.MenuMode, version = ModInfo.Version, protocol = Core.Protocol.PacketCodec.ProtocolVersion, bossBonus = CoopRuntime.Config.BossHealthBonusPercent, hostWait = CoopRuntime.Config.HostWaitSeconds });
             // The game's own crash handler calls Exception.ToString(), which fails when the stack holds patched methods,
             // so it writes nothing. Record the crash here first.
             AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
@@ -66,6 +66,7 @@ namespace SaltCoop
             FramePatches.Apply(harmony);
             FramePatches.ApplyExit(harmony);
             PuppetPatches.Apply(harmony);
+            Game.SharedPrayers.Install(harmony);
             ActiveAreaPatches.Apply(harmony);
             HitPatches.Apply(harmony);
             MirrorPatches.Apply(harmony);

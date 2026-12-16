@@ -35,8 +35,6 @@ namespace SaltCoop.Game
         // host's word wins. The host normally answers within a round trip plus the snapshot delay.
         private const double PredictedHitSeconds = 0.6, PredictedDeathSeconds = 1.5;
         private const int BloodiedBuff = 26;
-        private static readonly Action<CharBuffs, int, float> SetBuff =
-            AccessTools.MethodDelegate<Action<CharBuffs, int, float>>(AccessTools.Method(typeof(CharBuffs), "SetBuff", new[] { typeof(int), typeof(float) }));
         private static readonly HashSet<string> HoldAnims = new HashSet<string> { "riposted", "impaled", "crushedin" };
 
         private sealed class Mirror
@@ -391,7 +389,7 @@ namespace SaltCoop.Game
             // A mirror runs no buff or stamina update of its own: a bloodied state it got from a local blow would never
             // wear off, and stamina burnt by blocked local blows would never come back, so a later blow would break its
             // guard here but not on the host. Both follow the host; a guard the host breaks shows when its health does.
-            SetBuff(c.buffs, BloodiedBuff, (s.Flags & MonsterState.FlagBloodied) != 0 ? 1f : 0f);
+            NativeBuffs.Set(c.buffs, BloodiedBuff, (s.Flags & MonsterState.FlagBloodied) != 0 ? 1f : 0f);
             c.stamina = c.stats.GetMaxSP();
             if (IsLinkedToLocalPlayer(c) || HeldOnHostAfterRelease(m, s))
             {

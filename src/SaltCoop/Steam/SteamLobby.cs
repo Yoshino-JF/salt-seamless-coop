@@ -17,6 +17,7 @@ namespace SaltCoop.Steam
     internal sealed class SteamLobby : IDisposable
     {
         private const string VersionKey = "saltcoop_version";
+        internal const string HostKey = "saltcoop_host";
         private const string PasswordKey = "saltcoop_password";
         private const int MaxMembers = 4;
 
@@ -32,6 +33,9 @@ namespace SaltCoop.Steam
         private Action<string> _failed;
         private CSteamID _entering = CSteamID.Nil;
         private CSteamID _lobby = CSteamID.Nil;
+        private ulong _expectedOwner;
+        public bool StillHostedBy(CSteamID owner) => _lobby != CSteamID.Nil
+            && SteamMatchmaking.GetLobbyOwner(_lobby) == owner && IsMember(owner);
 
         public SteamLobby()
         {
@@ -64,6 +68,7 @@ namespace SaltCoop.Steam
         /// <summary>Searches for the room once; call again (on the same object) to search again after a failure.</summary>
         public void Join(string password, string version, Action<CSteamID> found, Action<string> failed)
         {
+            _expectedOwner = 0;
             _version = version;
             _found = found;
             _foundDirect = null;
@@ -80,8 +85,10 @@ namespace SaltCoop.Steam
         /// Enters a friend's room found in the friends list (phase 7A): no number is typed, the room's own password
         /// hash is read from the room once inside. Call again (on the same object) to try again after a failure.
         /// </summary>
-        public void JoinDirect(CSteamID lobby, Action<CSteamID, string> found, Action<string> failed)
+        public void JoinDirect(CSteamID lobby, ulong expectedOwner, Action<CSteamID, string> found, Action<string> failed)
         {
+            _expectedOwner = expectedOwner;
+            _version = SessionConfig.RoomVersion;
             _found = null;
             _foundDirect = found;
             _failed = failed;
@@ -107,6 +114,7 @@ namespace SaltCoop.Steam
                 return;
             }
             _lobby = new CSteamID(result.m_ulSteamIDLobby);
+            SteamMatchmaking.SetLobbyData(_lobby, HostKey, SteamMatchmaking.GetLobbyOwner(_lobby).m_SteamID.ToString());
             SteamMatchmaking.SetLobbyData(_lobby, VersionKey, _version);
             SteamMatchmaking.SetLobbyData(_lobby, PasswordKey, SessionConfig.HashPassword(_password));
             CoopRuntime.Log.Event("steam_lobby_created", new { lobby = _lobby.m_SteamID.ToString() });
@@ -126,6 +134,17 @@ namespace SaltCoop.Steam
                 return;
             }
             var first = SteamMatchmaking.GetLobbyByIndex(0);
+            // A stale room with the same number can otherwise win every search.
+            for (var i = 0; i < list.m_nLobbiesMatching; i++)
+            {
+                var candidate = SteamMatchmaking.GetLobbyByIndex(i);
+                if (SteamMatchmaking.GetLobbyData(candidate, VersionKey) != _version) continue;
+                var host = SteamMatchmaking.GetLobbyData(candidate, HostKey);
+                if (!ulong.TryParse(host, out var id) || id == 0) continue;
+                if (_staleLobby == candidate) continue;
+                first = candidate;
+                break;
+            }
             var refused = _search.Found(SteamMatchmaking.GetLobbyData(first, VersionKey), _version, out var enter);
             if (!enter)
             {
@@ -137,6 +156,8 @@ namespace SaltCoop.Steam
             _entered.Set(SteamMatchmaking.JoinLobby(_entering));
         }
 
+        private CSteamID _staleLobby = CSteamID.Nil;
+
         private void OnEntered(LobbyEnter_t entered, bool ioFailure)
         {
             // 1 is k_EChatRoomEnterResponseSuccess.
@@ -145,8 +166,18 @@ namespace SaltCoop.Steam
                 _failed("无法加入 Steam 房间，房间可能已满或已关闭");
                 return;
             }
-            _lobby = _entering;
+            _lobby = new CSteamID(entered.m_ulSteamIDLobby);
             var owner = SteamMatchmaking.GetLobbyOwner(_lobby);
+            var refused = _search.Found(SteamMatchmaking.GetLobbyData(_lobby, VersionKey), _version, out var compatible);
+            if (_lobby != _entering || !compatible || !RoomSearch.SameHost(owner.m_SteamID,
+                SteamMatchmaking.GetLobbyData(_lobby, HostKey), _expectedOwner))
+            {
+                _staleLobby = _lobby;
+                SteamMatchmaking.LeaveLobby(_lobby);
+                _lobby = CSteamID.Nil;
+                _failed(refused ?? "原房主已离开，正在重新查找房间");
+                return;
+            }
             CoopRuntime.Log.Event("steam_lobby_joined", new { lobby = _lobby.m_SteamID.ToString(), owner = owner.m_SteamID.ToString(), direct = _foundDirect != null });
             if (_foundDirect != null) _foundDirect(owner, SteamMatchmaking.GetLobbyData(_lobby, PasswordKey));
             else _found(owner);

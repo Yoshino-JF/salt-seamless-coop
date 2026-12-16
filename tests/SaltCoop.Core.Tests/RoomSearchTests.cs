@@ -6,6 +6,27 @@ namespace SaltCoop.Core.Tests
     public class RoomSearchTests
     {
         [Fact]
+        public void MigratedLobbyOrDifferentFriend_IsNotTheOriginalHost()
+        {
+            Assert.False(RoomSearch.SameHost(0, "0"));
+            Assert.False(RoomSearch.SameHost(15, null));
+            Assert.False(RoomSearch.SameHost(15, "16"));
+            Assert.False(RoomSearch.SameHost(15, "15", 16));
+            Assert.True(RoomSearch.SameHost(15, "15", 15));
+            Assert.True(RoomSearch.SameHost(15, "15"));
+        }
+
+        [Fact]
+        public void SameModDifferentProtocol_ShowsBothBuilds()
+        {
+            var old = SessionConfig.CurrentVersion + " / P17";
+            var message = new RoomSearch().Found(old, SessionConfig.RoomVersion, out var enter);
+            Assert.False(enter);
+            Assert.Contains(old, message);
+            Assert.Contains(SessionConfig.RoomVersion, message);
+        }
+
+        [Fact]
         public void TheFirstSearch_AsksForThisVersion() => Assert.False(new RoomSearch().AnyVersion);
 
         [Fact]

@@ -1,11 +1,11 @@
 # Shared helpers for smoke scripts. Scripts only ever stop processes they started themselves.
 $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 # Programs started from under D:\DeepSeek cannot write outside it on the development machine, so run a copy from TEMP.
-$script:RunDir = Join-Path $env:TEMP "saltcoop-run-$PID"
-Get-ChildItem $env:TEMP -Directory -Filter 'saltcoop-run*' | ForEach-Object { Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue }
-Copy-Item (Join-Path $RepoRoot 'src\SaltCoop\bin\Debug') $RunDir -Recurse
+$script:RunDir = Join-Path $env:TEMP ("saltcoop-run-$PID-" + [Guid]::NewGuid().ToString('N'))
+$configuration = if ($env:SALT_SMOKE_BUILD -eq 'Release') { 'Release' } else { 'Debug' }
+Copy-Item (Join-Path $RepoRoot "src\SaltCoop\bin\$configuration") $RunDir -Recurse
 $script:ModExe = Join-Path $RunDir 'SaltCoop.exe'
-Copy-Item (Join-Path $RepoRoot 'tools\SaltCoop.FakeClient\bin\Debug') (Join-Path $RunDir 'fake') -Recurse
+Copy-Item (Join-Path $RepoRoot "tools\SaltCoop.FakeClient\bin\$configuration") (Join-Path $RunDir 'fake') -Recurse
 $script:FakeExe = Join-Path $RunDir 'fake\SaltCoop.FakeClient.exe'
 $script:DistDir = Join-Path $RepoRoot 'dist\smoke'
 $script:Docs = [Environment]::GetFolderPath('MyDocuments')

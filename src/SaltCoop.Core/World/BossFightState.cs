@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using SaltCoop.Core.Protocol;
 
 namespace SaltCoop.Core.World
 {
@@ -14,6 +15,28 @@ namespace SaltCoop.Core.World
     {
         private readonly List<byte> _alive = new List<byte>();
         private readonly List<byte> _dead = new List<byte>();
+        private readonly Dictionary<byte, uint> _tickets = new Dictionary<byte, uint>();
+        private uint _nextTicket;
+
+        public bool TryRescue(BossRescue request, out BossRescue announcement)
+        {
+            announcement = default;
+            if (!IsFighting || !request.Valid || !_dead.Contains(request.Target)) return false;
+            if (request.Waiting)
+            {
+                if (request.Ticket != 0 || _tickets.ContainsKey(request.Target)) return false;
+                _tickets.Add(request.Target, ++_nextTicket);
+                announcement = new BossRescue(request.Target, MonsterState.NoPlayer, _nextTicket);
+                return true;
+            }
+            if (!_alive.Contains(request.Caster) || !_tickets.TryGetValue(request.Target, out var ticket)
+                || request.Ticket != ticket) return false;
+            _tickets.Remove(request.Target);
+            _dead.Remove(request.Target);
+            _alive.Add(request.Target);
+            announcement = request;
+            return true;
+        }
 
         public int Arena { get; private set; } = -1;
         public ushort BossNetId { get; private set; }
@@ -40,6 +63,7 @@ namespace SaltCoop.Core.World
 
         public void PlayerLeft(byte id)
         {
+            _tickets.Remove(id);
             if (!IsFighting) return;
             _alive.Remove(id);
             _dead.Remove(id);
@@ -53,6 +77,7 @@ namespace SaltCoop.Core.World
 
         public void Clear()
         {
+            _tickets.Clear();
             _alive.Clear();
             _dead.Clear();
             Arena = -1;

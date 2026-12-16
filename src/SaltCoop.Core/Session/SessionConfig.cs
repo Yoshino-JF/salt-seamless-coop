@@ -7,7 +7,9 @@ namespace SaltCoop.Core.Session
 {
     public sealed class SessionConfig
     {
-        public string ModVersion = "0.8.2";
+        public const string CurrentVersion = "0.8.4";
+        public static string RoomVersion => CurrentVersion + " / P" + PacketCodec.ProtocolVersion;
+        public string ModVersion = CurrentVersion;
         public string GameFingerprint = "";
         public string Password = "";
 
@@ -50,6 +52,11 @@ namespace SaltCoop.Core.Session
     /// </summary>
     public sealed class RoomSearch
     {
+        // A Steam lobby can outlive its host and silently transfer ownership to a guest.
+        public static bool SameHost(ulong actual, string advertised, ulong expected = 0) =>
+            actual != 0 && ulong.TryParse(advertised, out var original) && actual == original
+            && (expected == 0 || expected == actual);
+
         /// <summary>The search to make now leaves the version out.</summary>
         public bool AnyVersion { get; private set; }
 

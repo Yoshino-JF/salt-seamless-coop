@@ -21,6 +21,9 @@ namespace SaltCoop.Game
         private static double _smokePressedAt = -1;
         private static bool _smokeDone;
 
+        /// <summary>Test builds: a new character was asked for at the title (smoke request new-character).</summary>
+        public static bool SmokeAsked;
+
         /// <summary>--smoke-new-character: press start, wait for the save list, then start a new game in the first free slot.</summary>
         public static void SmokeUpdate(double now, bool mayStart)
         {
@@ -85,7 +88,7 @@ namespace SaltCoop.Game
         public static void NewGamePostfix(Player p)
         {
             if (p == null || p.ID != GameStateManager.mainPlayerIdx) return;
-            if (CoopRuntime.Options.SmokeNewCharacter && !_smokeDone)
+            if ((CoopRuntime.Options.SmokeNewCharacter || SmokeAsked) && !_smokeDone)
             {
                 _smokeDone = true;
                 CoopRuntime.Log.Event("smoke_new_character", new { slot = p.dataIdx, enhanced = p.isEnhanced });

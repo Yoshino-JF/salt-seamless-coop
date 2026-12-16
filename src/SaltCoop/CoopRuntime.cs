@@ -41,6 +41,8 @@ namespace SaltCoop
         private static ITransport _transport;
         private static SteamLobby _lobby;
         private static bool _lobbyPending;
+        private static double _searchDeadline;
+        private static ulong _friendHost;
         private static HostSession _host;
         private static ClientSession _client;
         private static uint _sequence;
@@ -64,6 +66,7 @@ namespace SaltCoop
         private static double _lastLookSent = double.NegativeInfinity;
 
         public static double Now => Clock.Elapsed.TotalSeconds;
+        internal static double FrameTime { get; private set; }
 
         /// <summary>Guest: connected and accepted by the host.</summary>
         public static bool Welcomed => _client?.LocalPlayerId != null && !_stopped;
@@ -81,7 +84,7 @@ namespace SaltCoop
 
         public static void OnFrame()
         {
-            var now = Now;
+            var now = FrameTime = Now;
             RecordFrame(now);
             // A guest only loads a save once it has the host's world, so that the save opens there.
             var welcomed = _client?.LocalPlayerId != null;
@@ -92,7 +95,7 @@ namespace SaltCoop
             }
             else if (Options.Role != SessionRole.Join || HostWorld != null || (Options.SmokeNoWorld && welcomed) || SmokeWorld.LoadAlone)
                 WorldEntry.UpdateAutoload(WorldEntry.Slot(Options.AutoloadSlot), now);
-            if (Options.SmokeNewCharacter) NewCharacterJoin.SmokeUpdate(now, Options.Role != SessionRole.Join || (welcomed && HostWorld != null));
+            if (Options.SmokeNewCharacter || NewCharacterJoin.SmokeAsked) NewCharacterJoin.SmokeUpdate(now, Options.Role != SessionRole.Join || (welcomed && HostWorld != null));
             if (Options.SmokePickSlot != null && !_smokePicked && welcomed && HostWorld != null)
             {
                 if (_smokePickFrom < 0) _smokePickFrom = now;
@@ -195,6 +198,7 @@ namespace SaltCoop
             if (Options.SmokeInput) SmokeWorld.Update(now);
             SanctuaryDiagnostics.Update(now);
             ArenaDiagnostics.Update(now);
+            if (InSession) GroundWatch.Update(now);
             if (InSession)
             {
                 DevSpawn.Update();
@@ -252,6 +256,7 @@ namespace SaltCoop
             EndForMenu();
             Options.Choose(role);
             _joinLobby = role == SessionRole.Join ? lobby : 0;
+            _friendHost = 0;
             if (role == SessionRole.Host && Options.Transport == TransportKind.Steam)
                 Options.UsePassword(PasswordStore.Load(Profile.ConfigDir) ?? RoomCode.New(Codes));
             if (role == SessionRole.Join && code != null) Options.UsePassword(code);
@@ -306,7 +311,18 @@ namespace SaltCoop
 
         private static void EnsureSession(double now, bool ready)
         {
-            if (InSession || _lobbyPending) return;
+            if (InSession) return;
+            if (_lobbyPending)
+            {
+                if (Options.Role != SessionRole.Join || now < _searchDeadline) return;
+                // A missing Steam callback must not block every later attempt. Outside the callback here.
+                Log.Event("steam_search_timeout");
+                CloseClient();
+                _lobbyPending = false;
+                _nextConnect = now + SteamRetrySeconds;
+                SetTitle("Steam 查找房间超时，正在重试");
+                return;
+            }
 
             if (Options.Role == SessionRole.Host)
             {
@@ -327,8 +343,13 @@ namespace SaltCoop
             if (Options.Transport == TransportKind.Steam)
             {
                 // Still in the room after "wait" (see OnRejected): ask its host again, without a new search.
-                if (_lobby != null && _roomOwner != null) StartClient(SteamTransport.ForGuest(_roomOwner.Value));
-                else StartSteamGuest();
+                if (_lobby != null && _roomOwner != null && _lobby.StillHostedBy(_roomOwner.Value))
+                    StartClient(SteamTransport.ForGuest(_roomOwner.Value));
+                else
+                {
+                    if (_roomOwner != null) CloseClient();
+                    StartSteamGuest();
+                }
             }
             else if (TryCreateLoopback(out var guestLink)) StartClient(guestLink);
         }
@@ -360,7 +381,9 @@ namespace SaltCoop
             _host.SequenceReceived += q => { if (!NpcTalks.OnStabSequence(q) && !PuppetGrabs.OnSequence(q) && !MonsterDebuffs.OnSequence(q) && !MonsterHolds.OnSequence(q)) WorldSync.ApplySequence(q.Name); };
             _host.RefreshRequested += r => WorldRefresh.RefreshFor(r.PlayerId);
             _host.ItemsTakenReceived += SharedPickups.OnRemoteTake;
+            _host.PrayerReceived += SharedPrayers.Receive;
             _host.BossDeathReceived += d => BossFights.OnDeath(d.PlayerId);
+            _host.RescueRequested += BossFights.OnRescueRequest;
             _host.MimicOpenedReceived += Mimics.OnOpened;
             SharedPickups.Begin();
             _host.SanctuaryReceived += (s, from) =>
@@ -388,7 +411,11 @@ namespace SaltCoop
             _transport = Impair(transport);
             _client = new ClientSession(_transport, NewConfig());
             _client.PlayerJoined += (id, name) => Puppets.OnPlayerJoined(id, name);
-            _client.PlayerLeft += id => Puppets.OnPlayerLeft(id);
+            _client.PlayerLeft += id =>
+            {
+                Puppets.OnPlayerLeft(id);
+                BossFights.OnPlayerLeft(id);
+            };
             _client.StateReceived += s => Puppets.OnState(s);
             _client.LookReceived += l => Puppets.OnLook(l);
             _client.MonstersReceived += m => Mirrors.OnStates(m, Now);
@@ -405,10 +432,12 @@ namespace SaltCoop
             _client.SanctuaryReceived += s => WorldSync.ApplySanctuary(s);
             _client.AbilitiesReceived += SharedAbilities.OnReceived;
             _client.ItemsTakenReceived += SharedPickups.OnRemoteTake;
+            _client.PrayerReceived += SharedPrayers.Receive;
             _client.FixedDropReceived += SharedPickups.OnFixedDrop;
             _client.KillShareReceived += MirrorLoot.OnKillShare;
             _client.NpcTalkReceived += NpcTalks.OnNpcTalk;
             _client.BossFightReceived += BossFights.OnBossFight;
+            _client.RescueReceived += BossFights.OnRescue;
             SharedPickups.Begin();
             _client.Rejected += OnRejected;
             _client.HostLost += OnHostLost;
@@ -428,7 +457,7 @@ namespace SaltCoop
             _lobbyPending = true;
             _lobby = new SteamLobby();
             SetTitle("正在创建 Steam 房间");
-            _lobby.Host(Options.Password, ModInfo.Version,
+            _lobby.Host(Options.Password, SessionConfig.RoomVersion,
                 () =>
                 {
                     _lobbyPending = false;
@@ -447,17 +476,22 @@ namespace SaltCoop
         private static void StartSteamGuest()
         {
             _lobbyPending = true;
+            _searchDeadline = Now + 35;
             // Every search uses the same lobby object (see SteamLobby).
             if (_lobby == null) _lobby = new SteamLobby();
             if (_joinLobby != 0)
             {
                 // A friend's room picked in the menu: straight in, the room itself says what to show the host.
                 SetTitle("正在进入好友的房间");
-                _lobby.JoinDirect(new Steamworks.CSteamID(_joinLobby),
+                var previous = _joinLobby;
+                _joinLobby = SteamRooms.ReopenedRoom(_friendHost, previous);
+                if (_joinLobby != previous) Log.Event("steam_friend_room_reopened");
+                _lobby.JoinDirect(new Steamworks.CSteamID(_joinLobby), _friendHost,
                     (owner, hash) =>
                     {
                         _lobbyPending = false;
                         _roomOwner = owner;
+                        _friendHost = owner.m_SteamID;
                         _roomHash = string.IsNullOrEmpty(hash) ? null : hash;
                         StartClient(SteamTransport.ForGuest(owner));
                     },
@@ -466,13 +500,13 @@ namespace SaltCoop
                         _lobbyPending = false;
                         _nextConnect = Now + SteamRetrySeconds;
                         Log.Event("steam_join_retry", new { message, direct = true });
-                        SetTitle("进不去好友的房间（可能已关闭），正在重试；也可以在主菜单按取消重新选择");
+                        SetTitle(message + "，可取消重选");
                     });
                 return;
             }
             _roomHash = null;
             SetTitle("正在查找 Steam 房间");
-            _lobby.Join(Options.Password, ModInfo.Version,
+            _lobby.Join(Options.Password, SessionConfig.RoomVersion,
                 owner =>
                 {
                     _lobbyPending = false;
@@ -610,9 +644,23 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
             if (!_stopped) _client?.SendMimicOpened(netId);
         }
 
+        public static void RequestRescue(BossRescue request)
+        {
+            if (_stopped) return;
+            if (IsHost) BossFights.OnRescueRequest(request);
+            else _client?.SendRescue(request);
+        }
+
         public static void SendBossDeath()
         {
             if (!_stopped) _client?.SendBossDeath();
+        }
+
+        public static void SendPrayer(PrayerCast prayer)
+        {
+            if (_stopped || !prayer.Valid || prayer.FromPlayer != LocalPlayerId) return;
+            if (_host != null) _host.Broadcast(prayer);
+            else _client?.SendPrayer(prayer);
         }
 
         /// <summary>The local player took a fixed item: everyone else gets the same (design 5.6).</summary>
@@ -714,7 +762,8 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
         private static void OnRejected(RejectReason reason)
         {
             Log.Event("session_rejected", new { reason = reason.ToString() });
-            SetTitle(RejectText.ToChinese(reason));
+            var mismatch = reason == RejectReason.ProtocolMismatch || reason == RejectReason.ModVersionMismatch;
+            SetTitle(RejectText.ToChinese(reason) + (mismatch ? "（本机 " + SessionConfig.RoomVersion + "）" : ""));
             // Not ready yet, or in a boss fight: it keeps asking, and stays in the Steam room meanwhile. Leaving the
             // room and searching for it again every two seconds, for as long as a boss fight lasts, was needless; and
             // with host and guest on one Steam account (the tests) the guest's leaving closed the host's room.
@@ -869,6 +918,6 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
 
     internal static class ModInfo
     {
-        public const string Version = "0.8.2";
+        public const string Version = SessionConfig.CurrentVersion;
     }
 }

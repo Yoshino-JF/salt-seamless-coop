@@ -25,6 +25,19 @@ namespace SaltCoop.Steam
 
         public static FriendRoom[] Current => Rooms.Values.ToArray();
 
+        public static ulong ReopenedRoom(ulong owner, ulong previous)
+        {
+            if (owner == 0) return previous;
+            Refresh();
+            foreach (var room in Rooms.Values)
+            {
+                if (room.Lobby == previous) continue;
+                var original = SteamMatchmaking.GetLobbyData(new CSteamID(room.Lobby), SteamLobby.HostKey);
+                if (RoomSearch.SameHost(owner, original)) return room.Lobby;
+            }
+            return previous;
+        }
+
         public static void Refresh()
         {
             if (CoopRuntime.Options.Transport != TransportKind.Steam || !SteamServiceMgr.steamInitialized) return;

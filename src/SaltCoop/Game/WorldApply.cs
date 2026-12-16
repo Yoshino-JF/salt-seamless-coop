@@ -93,8 +93,9 @@ namespace SaltCoop.Game
             foreach (var (id, host) in CoopRuntime.Puppets.LiveCharactersById)
             {
                 if (id != 0) continue;
-                main.loc = host.loc;
-                main.traj = Vector2.Zero;
+                // Where the host said it is, not where its puppet is drawn (PuppetManager.TryRealPlace).
+                if (!CoopRuntime.Puppets.TryRealPlace(0, out var place) || place.state.Hp <= 0f) return;
+                TeammateTravel.MoveToTeammate(main, place);
                 _entryPending = false;
                 CoopRuntime.Log.Event("joined_host", new { x = main.loc.X, y = main.loc.Y, hostX = host.loc.X, hostY = host.loc.Y });
                 return;

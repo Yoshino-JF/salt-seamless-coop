@@ -19,8 +19,11 @@
 #              not in it; the game respawns it at a sanctuary as ever, no hold, no revival (2026-11-14).
 #  host-quits the guest walks in and dies; while it lies in the arena the host goes back to the title (the session stays
 #              open): the guest hears the fight was lost, and (0.6.0) saves and returns to its title screen.
+#  pit         the guest walks in and falls into the nearest pit (deadly ground, outside the arena's bounds); the host
+#              kills the boss: the guest comes back inside the arena on its feet, not at the pit's bottom (players'
+#              reports on 0.8.2: stuck under the ground in boss fights).
 #  die also owes 321 salt from an earlier death before dying: a won fight leaves it owed, as it was.
-param([ValidateSet('enter', 'enter-host', 'fight', 'die', 'god', 'wipe', 'win', 'spectate', 'die-before', 'host-quits')][string]$Scenario = 'enter', [int]$Slot = 0, [int]$Port = 27552,
+param([ValidateSet('enter', 'enter-host', 'fight', 'die', 'god', 'wipe', 'win', 'spectate', 'die-before', 'host-quits', 'pit')][string]$Scenario = 'enter', [int]$Slot = 0, [int]$Port = 27552,
     # The host's settings file (coop.ini) asks for this boss health bonus per extra player; -1: no file, the default 70.
     [int]$Bonus = -1)
 $ErrorActionPreference = 'Stop'
@@ -55,7 +58,7 @@ try {
     $guestScene = @('--smoke-teleport-to-host', '--smoke-sturdy')
     if ($Scenario -eq 'fight') { $guestScene += '--smoke-attack' }
     # The dying players must be able to die: no sturdy for them.
-    if ($Scenario -in @('die', 'god', 'wipe', 'spectate', 'die-before', 'host-quits')) { $guestScene = @('--smoke-teleport-to-host') }
+    if ($Scenario -in @('die', 'god', 'wipe', 'spectate', 'die-before', 'host-quits', 'pit')) { $guestScene = @('--smoke-teleport-to-host') }
     $guestGame = Start-Mod (@('--game-dir', "`"$GameDir`"", '--profile', $b, '--join', "127.0.0.1:$Port", '--password', 'smoke', '--autoload', $Slot, '--smoke-input') + $guestScene) "boss-$Scenario-guest"
     $procs = @($hostGame, $guestGame)
     Assert-That (Wait-Event $b 'world_ready' 180 $guestGame) 'guest entered the host world'
@@ -161,6 +164,43 @@ try {
         $forced = Count-Matching $b { $_.event -eq 'left_without_save' }
         Write-Host "last save: $($save.reason); left without a save: $forced"
         Assert-That ($null -ne $save -and $save.savedFingerprint -eq $save.homeFingerprint) 'its last save keeps its own world'
+        throw 'fight-done'
+    }
+    if ($Scenario -eq 'pit') {
+        function Wallet([string]$Who) {
+            $n = Count-Matching $Who { $_.event -eq 'wallet' }
+            Request $Who 'wallet'
+            [void](Wait-Until { (Count-Matching $Who { $_.event -eq 'wallet' }) -gt $n } 10 $procs)
+            Last $Who 'wallet'
+        }
+        Request $a 'boss-list'
+        Assert-That (Wait-Until { (Count-Matching $a { $_.event -eq 'boss_arena' -and [int]$_.idx -eq $arena }) -ge 1 } 10 $procs) 'the host listed the arena'
+        $rect = @(Read-Events $a | Where-Object { $_.event -eq 'boss_arena' -and [int]$_.idx -eq $arena }) | Select-Object -Last 1
+        $in0 = Wallet $b
+        Write-Host "arena $arena at ($([int]$rect.x),$([int]$rect.y)) half $([int]$rect.halfW) x $([int]$rect.halfH); guest in the fight at ($([int]$in0.x),$([int]$in0.y))"
+        Request $b 'pit-fall'
+        Assert-That (Wait-Until { (Count-Matching $b { $_.event -eq 'smoke_pit' -and $_.found }) -ge 1 } 10 $procs) 'there is a pit near the arena'
+        $pit = Last $b 'smoke_pit'
+        Write-Host "pit floor at ($([int]$pit.x),$([int]$pit.y))"
+        Assert-That (Wait-Until { (Count-Matching $a { $_.event -eq 'boss_death_counted' -and $_.id -eq 1 }) -ge 1 } 15 $procs) 'the pit killed the guest and the host counted it'
+        if ($script:Failed) { throw 'fight-done' }
+        Start-Sleep -Seconds 6
+        $lying = Wallet $b
+        Write-Host "guest lies at ($([int]$lying.x),$([int]$lying.y)) feet $($lying.feet) body $($lying.body)"
+        Request $a 'kill-boss'
+        Assert-That (Wait-Until { (Count-Matching $b { $_.event -eq 'boss_revived' }) -ge 1 } 20 $procs) 'the guest came back'
+        Start-Sleep -Seconds 3
+        $back = Wallet $b
+        Write-Host "guest came back at ($([int]$back.x),$([int]$back.y)) hp $([int]$back.hp) feet $($back.feet) body $($back.body)"
+        $inside = [math]::Abs([double]$back.x - [double]$rect.x) -lt [double]$rect.halfW -and [math]::Abs([double]$back.y - [double]$rect.y) -lt [double]$rect.halfH
+        Assert-That $inside 'the guest came back inside the arena, not where the pit killed it'
+        Assert-That ([int]$back.feet -ne 4) 'the guest does not stand on deadly ground'
+        Assert-That (@(1, 4) -notcontains [int]$back.body) "the guest's body is not inside the ground (cell $($back.body))"
+        Assert-That ([double]$back.hp -gt 0) 'the guest is alive'
+        Request $b 'walk' 'right 2'
+        Start-Sleep -Seconds 4
+        $walked = Wallet $b
+        Assert-That ([math]::Abs([double]$walked.x - [double]$back.x) -gt 60 -and [double]$walked.hp -gt 0) "the guest can walk and lives ($([int]$back.x) -> $([int]$walked.x), hp $([int]$walked.hp))"
         throw 'fight-done'
     }
     if ($Scenario -in @('die', 'god', 'wipe')) {
@@ -311,7 +351,7 @@ foreach ($p in @($a, $b)) {
         $prev = $line
     }
 }
-if ($Scenario -in @('fight', 'die', 'god', 'wipe', 'win', 'spectate', 'die-before', 'host-quits')) {
+if ($Scenario -in @('fight', 'die', 'god', 'wipe', 'win', 'spectate', 'die-before', 'host-quits', 'pit')) {
     $hits = @(Read-Events $a | Where-Object { $_.event -eq 'hit_applied' -and $_.netId -eq [int]$start.boss })
     Write-Host "boss hits on the host: $($hits.Count), last hp $(@($hits)[-1].hpAfter)"
     foreach ($who in @($a, $b)) { Assert-That (@(Read-Events $who | Where-Object { $_.event -eq 'frame_exception' }).Count -eq 0) "$who had no frame exception" }

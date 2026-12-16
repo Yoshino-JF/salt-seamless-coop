@@ -60,6 +60,32 @@ try {
     Assert-That ([math]::Abs([double]$hw.x - [double]$gw.x) -lt 300 -and [math]::Abs([double]$hw.y - [double]$gw.y) -lt 300) 'the guest stands beside the host again'
     Assert-That (Wait-Until { @(Marks $b | Select-Object -Last 1 | Where-Object { $_.onScreen }).Count -ge 1 } 10 $procs) 'the guest sees its teammate in the picture again'
     Request-Shot $b 'mate-guest-back'
+    # From the game's system menu, anywhere: the host goes far away and the guest goes after it.
+    Request $a 'world-mark-far'
+    Assert-That (Wait-Until { (Count-Matching $a { $_.event -eq 'smoke_far_switch' }) -ge 1 } 15 $procs) 'the host went far away'
+    Start-Sleep -Seconds 2
+    Request $b 'pause-open'
+    Start-Sleep -Seconds 2
+    Request-Shot $b 'mate-guest-system-menu'
+    Start-Sleep -Seconds 1
+    $travels = Count-Matching $b { $_.event -eq 'teammate_travel' -and -not $_.refused }
+    Request $b 'pause-travel'
+    Assert-That (Wait-Until { (Count-Matching $b { $_.event -eq 'smoke_pause_closed' }) -ge 1 } 10 $procs) 'the guest took the item'
+    $menu = @(Read-Events $b | Where-Object { $_.event -eq 'smoke_pause_travel' }) | Select-Object -Last 1
+    Write-Host "system menu: $(@($menu.items) -join ' | ')"
+    Assert-That ([int]$menu.at -ge 5 -and [bool]$menu.open) "the system menu offers the teammate after its own five items (at $($menu.at))"
+    Assert-That (-not [bool](@(Read-Events $b | Where-Object { $_.event -eq 'smoke_pause_closed' }) | Select-Object -Last 1).open) 'the menu closed'
+    Assert-That ((Count-Matching $b { $_.event -eq 'teammate_travel' -and -not $_.refused }) -gt $travels) 'the guest went to its teammate from the system menu'
+    Start-Sleep -Seconds 2
+    $n = Count-Matching $b { $_.event -eq 'wallet' }; $m = Count-Matching $a { $_.event -eq 'wallet' }
+    Request $a 'wallet'; Request $b 'wallet'
+    Assert-That (Wait-Until { (Count-Matching $b { $_.event -eq 'wallet' }) -gt $n -and (Count-Matching $a { $_.event -eq 'wallet' }) -gt $m } 10 $procs) 'both said where they are'
+    $hw = @(Read-Events $a | Where-Object { $_.event -eq 'wallet' }) | Select-Object -Last 1
+    $gw = @(Read-Events $b | Where-Object { $_.event -eq 'wallet' }) | Select-Object -Last 1
+    Write-Host "host at ($([int]$hw.x),$([int]$hw.y)), guest at ($([int]$gw.x),$([int]$gw.y)) body $($gw.body)"
+    Assert-That ([math]::Abs([double]$hw.x - [double]$gw.x) -lt 300 -and [math]::Abs([double]$hw.y - [double]$gw.y) -lt 300) 'the guest stands beside the host, far from where it was'
+    Assert-That (@(1, 4) -notcontains [int]$gw.body -and [double]$gw.hp -gt 0) "the guest is alive and not inside the ground (cell $($gw.body))"
+    Request-Shot $b 'mate-guest-after-system-menu'
 }
 finally {
     if ($guestGame) { Stop-Mod $guestGame }

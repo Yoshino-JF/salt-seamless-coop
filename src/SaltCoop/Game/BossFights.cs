@@ -34,7 +34,8 @@ namespace SaltCoop.Game
         private static readonly HashSet<ushort> _announced = new HashSet<ushort>();
         // The parts a boss's health is made of (the torture tree's tortured), with their health a frame ago.
         private static readonly Dictionary<Character, float> _parts = new Dictionary<Character, float>();
-        private static float _toughness = 1f, _startX, _startY;
+        private static float _toughness = 1f;
+        private static BossFight _start;
         // After a fight is lost no new one starts for a while: the dead still lie in the arena until the game respawns
         // them at a sanctuary (its death screen runs about 8 s), and a teammate's last report before dying can still show
         // them alive there, which would start a new fight among the dead.
@@ -44,6 +45,40 @@ namespace SaltCoop.Game
         // Each machine: its own player died in the fight and waits, watching a living teammate, for the outcome.
         private const float HoldDeathScreen = 4f;
         private static bool _localDead;
+        private static bool _readySent;
+        private static readonly Dictionary<byte, uint> RescueTickets = new Dictionary<byte, uint>();
+
+        public static bool CanRescue => InFight && _inFight && !_localDead && RescueTickets.Count != 0;
+
+        public static void CastRescue()
+        {
+            if (!CanRescue) return;
+            var first = RescueTickets.OrderBy(t => t.Value).First();
+            CoopRuntime.RequestRescue(new BossRescue(first.Key, CoopRuntime.LocalPlayerId, first.Value));
+        }
+
+        public static void OnRescueRequest(BossRescue request)
+        {
+            if (!CoopRuntime.IsHost || !State.TryRescue(request, out var result)) return;
+            CoopRuntime.Broadcast(result);
+            OnRescue(result);
+        }
+
+        public static void OnRescue(BossRescue result)
+        {
+            if (!InFight || result.Ticket == 0) return;
+            if (result.Waiting)
+            {
+                RescueTickets[result.Target] = result.Ticket;
+                CoopRuntime.Log.Event("boss_rescue_ready", new { target = result.Target, ticket = result.Ticket });
+                return;
+            }
+            if (!RescueTickets.TryGetValue(result.Target, out var ticket) || ticket != result.Ticket) return;
+            RescueTickets.Remove(result.Target);
+            CoopRuntime.Log.Event("boss_rescue", new { target = result.Target, caster = result.Caster, ticket });
+            if (result.Target != CoopRuntime.LocalPlayerId || !_localDead || !WorldEntry.IsWorldReady) return;
+            Revive(_start.Arena, result.Caster);
+        }
         private static int _goldAtDeath;
         // What this death took, as the game's SetSaltTaker did it (a second or so into dying): the salt carried, a tenth of
         // the gold, and the salt still owed from an earlier death, which it overwrote (with who held it, or its statue).
@@ -107,6 +142,9 @@ namespace SaltCoop.Game
 
         public static bool InFight => CoopRuntime.IsHost ? State.IsFighting : _guestArena >= 0;
 
+        /// <summary>The local player is alive in the fight now going on, and this place (a teammate's) is in its arena.</summary>
+        public static bool FightingWith(Vector2 mate) => InFight && _fightSeen && _inFight && !_localDead && InFightArena(mate);
+
         private static bool GuestsOnline => CoopRuntime.IsHost && CoopRuntime.Puppets != null && CoopRuntime.Puppets.LiveCharactersById.Any();
 
         public static void Update()
@@ -150,6 +188,7 @@ namespace SaltCoop.Game
             if (!_localDead && (me.dyingFrame > 0f || (me.hp <= 0f && !ProjectTower.debug.DebugMgr.godMode)))
             {
                 _localDead = true;
+                _readySent = false;
                 // Taken a moment later by the game (a tenth of the gold; the carried salt over any still owed); given back
                 // if the fight is won.
                 _goldAtDeath = p.gold;
@@ -157,6 +196,12 @@ namespace SaltCoop.Game
                 CoopRuntime.Log.Event("boss_player_died", new { gold = p.gold, salt = p.salt });
                 if (CoopRuntime.IsHost) OnDeath(0);
                 else CoopRuntime.SendBossDeath();
+            }
+            // Match HealAura's revive threshold. A player already dying when the fight started never gets a ticket.
+            if (_localDead && !_readySent && me.dyingFrame > 1f)
+            {
+                _readySent = true;
+                CoopRuntime.RequestRescue(new BossRescue(CoopRuntime.LocalPlayerId, MonsterState.NoPlayer, 0));
             }
             if (_localDead && GameStateManager.uberDeadFrame > HoldDeathScreen) GameStateManager.uberDeadFrame = HoldDeathScreen;
             if (_localDead) UpdateSpectate(me);
@@ -202,17 +247,33 @@ namespace SaltCoop.Game
             if (State.Outcome == BossFightOutcome.Wiped) End(BossFightKind.Wiped);
         }
 
-        /// <summary>The fight ended: the dead come back where they lie if it was won; if lost, the game respawns them.</summary>
-        private static void ApplyEnd(BossFightKind kind)
+        private const int DeadlyGround = 4;
+
+        /// <summary>
+        /// The fight ended: the dead come back where they lie if it was won; if lost, the game respawns them. One who does
+        /// not lie in the arena (fallen out of it, into a pit) or lies on deadly ground comes back where the fight began:
+        /// left at the bottom of a pit it was alive with no way out (players' reports on 0.8.2: stuck under the ground in
+        /// boss fights).
+        /// </summary>
+        private static void ApplyEnd(BossFightKind kind, int arena)
         {
+            RescueTickets.Clear();
             if (!_localDead) return;
+            if (kind == BossFightKind.Won) Revive(arena, null);
+            else { _localDead = false; _watching = null; }
+        }
+
+        private static void Revive(int arena, byte? caster)
+        {
             _localDead = false;
             _watching = null;
-            if (kind != BossFightKind.Won) return;
             var me = GameStateManager.GetMainCharacter();
             var p = GameStateManager.GetMainPlayer();
             if (me == null || p == null) return;
             me.platform = -1;
+            // Like the game's sanctuary revive, without changing the player's respawn point.
+            // Keep inverted gravity for a revival in place. Moving back uses the entrance's gravity.
+            NativeBuffs.Cleanse(me.buffs, false);
             me.hpCapDmg = 0f;
             me.spCapDmg = 0f;
             me.hp = me.stats.GetMaxHP();
@@ -237,7 +298,17 @@ namespace SaltCoop.Game
                 _deathTook = false;
             }
             p.createSaltStatueFrame = -1f;
-            CoopRuntime.Log.Event("boss_revived", new { salt = p.salt, owed = p.saltTiedUp, ownerX = p.saltOwnerVec.X, gold = p.gold, x = me.loc.X, y = me.loc.Y });
+            var lay = me.loc;
+            var moved = caster.HasValue || !InArena(arena, lay) || CharCols.GetCol(lay) == DeadlyGround;
+            if (caster.HasValue && CoopRuntime.Puppets.TryRealPlace(caster.Value, out var place)
+                && place.state.Hp > 0f && place.state.State == 0 && InArena(arena, place.loc) && CharCols.GetCol(place.loc) != DeadlyGround)
+                TeammateTravel.MoveToTeammate(me, place);
+            else if (moved)
+                TeammateTravel.MoveTo(me, new Vector2(_start.X, _start.Y), _start.UpsideDown, _start.Airborne);
+            if (caster.HasValue && me.state == 0) me.anim.SetAnimation("rescuedgetup");
+            // The game measures a fall from here: not from where the fall that killed it began.
+            me.update.lastGroundedLoc = me.loc;
+            CoopRuntime.Log.Event("boss_revived", new { salt = p.salt, owed = p.saltTiedUp, ownerX = p.saltOwnerVec.X, gold = p.gold, x = me.loc.X, y = me.loc.Y, moved, layX = lay.X, layY = lay.Y });
         }
 
         /// <summary>
@@ -272,10 +343,12 @@ namespace SaltCoop.Game
 
         public static bool LocalDead => _localDead;
 
-        private static bool InFightArena(Vector2 loc)
+        private static bool InFightArena(Vector2 loc) => InArena(CoopRuntime.IsHost ? State.Arena : _guestArena, loc);
+
+        /// <summary>Inside an arena's bounds, whether or not the game counts it as active on this machine.</summary>
+        private static bool InArena(int idx, Vector2 loc)
         {
             var arenas = MapMgr.map?.triggerMgr?.arena;
-            var idx = CoopRuntime.IsHost ? State.Arena : _guestArena;
             return arenas != null && idx >= 0 && idx < arenas.Length && arenas[idx] != null && arenas[idx].GetIntersect(loc);
         }
 
@@ -419,6 +492,20 @@ namespace SaltCoop.Game
             return list;
         }
 
+        // Use one report for the guest's eligibility, arena and pull destination. The delayed
+        // puppet can still be alive over a pit, or still look dead after a respawn.
+        private static List<(byte id, Vector2 at, bool upsideDown, bool airborne)> FightPlayers()
+        {
+            var players = new List<(byte id, Vector2 at, bool upsideDown, bool airborne)>();
+            var main = GameStateManager.GetMainCharacter();
+            if (main != null && main.hp > 0f && main.dyingFrame <= 0f)
+                players.Add((0, main.loc, main.buffs.GetUpsideDown(), main.state == 1));
+            foreach (var (id, _) in CoopRuntime.Puppets.LiveCharactersById)
+                if (CoopRuntime.Puppets.TryRealPlace(id, out var place) && place.state.Hp > 0f)
+                    players.Add((id, place.loc, place.state.UpsideDown, place.state.State == 1));
+            return players;
+        }
+
         private static void UpdateHost()
         {
             if (State.IsFighting)
@@ -465,15 +552,11 @@ namespace SaltCoop.Game
             }
             // Alone the host plays boss fights exactly as the game does.
             if (!GuestsOnline || CoopRuntime.Now < _noStartUntil) return;
-            var main = GameStateManager.GetMainCharacter();
-            var players = new List<(byte id, Character c)>();
-            if (main != null) players.Add((0, main));
-            players.AddRange(CoopRuntime.Puppets.LiveCharactersById);
+            var players = FightPlayers();
             var tm = MapMgr.map.triggerMgr;
-            foreach (var (id, c) in players)
+            foreach (var (id, at, upsideDown, airborne) in players)
             {
-                if (c == null || c.hp <= 0f) continue;
-                var arena = tm.GetActiveArenaIdx(c.loc);
+                var arena = tm.GetActiveArenaIdx(at);
                 if (arena < 0) continue;
                 var bosses = LivingBosses(arena);
                 ushort netId = 0;
@@ -484,15 +567,13 @@ namespace SaltCoop.Game
                 _announced.Clear();
                 _announced.Add(netId);
                 foreach (var b in bosses) _bosses[b] = b.hp;
-                State.Start(arena, netId, players.Where(p => p.c != null && p.c.hp > 0f).Select(p => p.id));
+                State.Start(arena, netId, players.Select(p => p.id));
                 _toughness = BossToughness.Multiplier(State.AliveIds.Count, CoopRuntime.Config.BossHealthBonusPercent);
-                _startX = c.loc.X;
-                _startY = c.loc.Y;
                 CoopRuntime.Log.Event("boss_toughness", new { players = State.AliveIds.Count, toughness = _toughness, bosses = bosses.Count });
-                var start = new BossFight(BossFightKind.Start, (byte)arena, netId, c.loc.X, c.loc.Y);
-                CoopRuntime.Broadcast(start);
-                Log(start, "host", id);
-                PullIn(start);
+                _start = new BossFight(BossFightKind.Start, (byte)arena, netId, at.X, at.Y, upsideDown, airborne);
+                CoopRuntime.Broadcast(_start);
+                Log(_start, "host", id);
+                PullIn(_start);
                 foreach (var b in bosses) Announce(b);
                 return;
             }
@@ -510,6 +591,7 @@ namespace SaltCoop.Game
         /// <summary>The guests hear the fight was lost; its own bosses and dead stay as they are.</summary>
         private static void Abandon()
         {
+            RescueTickets.Clear();
             var end = new BossFight(BossFightKind.Wiped, (byte)State.Arena, State.BossNetId, 0f, 0f);
             CoopRuntime.Broadcast(end);
             Log(end, "host", null);
@@ -524,6 +606,7 @@ namespace SaltCoop.Game
 
         private static void End(BossFightKind kind)
         {
+            var arena = State.Arena;
             var end = new BossFight(kind, (byte)State.Arena, State.BossNetId, 0f, 0f);
             if (kind == BossFightKind.Won) State.BossDied();
             if (kind == BossFightKind.Wiped)
@@ -542,7 +625,7 @@ namespace SaltCoop.Game
             _bosses.Clear();
             _parts.Clear();
             _announced.Clear();
-            ApplyEnd(kind);
+            ApplyEnd(kind, arena);
         }
 
         /// <summary>Host: a boss's body part whose blows are softened in the fight now going on.</summary>
@@ -572,7 +655,7 @@ namespace SaltCoop.Game
         private static void Announce(Character boss)
         {
             if (CoopRuntime.Capture == null || !CoopRuntime.Capture.TryGetNetId(boss, out var netId) || !_announced.Add(netId)) return;
-            var more = new BossFight(BossFightKind.Start, (byte)State.Arena, netId, _startX, _startY);
+            var more = new BossFight(BossFightKind.Start, _start.Arena, netId, _start.X, _start.Y, _start.UpsideDown, _start.Airborne);
             CoopRuntime.Broadcast(more);
             Log(more, "host", null);
         }
@@ -584,21 +667,26 @@ namespace SaltCoop.Game
             if (m.Kind == BossFightKind.Start)
             {
                 // A second start of the same fight names one more of its bosses.
-                if (_guestArena != m.Arena)
+                var first = _guestArena != m.Arena;
+                if (first)
                 {
                     ClearGuestBosses();
                     _guestArena = m.Arena;
+                    // Where the fight began: a dead player who fell out of the arena comes back there on a win.
+                    _start = m;
                     // Heard at the title screen: this guest is not in the fight and stays out of the world until it ends.
                     _heardInWorld = WorldEntry.IsWorldReady;
                 }
                 if (!_guestBossNetIds.Contains(m.BossNetId)) _guestBossNetIds.Add(m.BossNetId);
                 ResolveGuestBoss();
-                PullIn(m);
+                // Only as the fight begins: the word of one more boss in the middle of it moves nobody.
+                if (first) PullIn(m);
                 return;
             }
             ClearGuestBosses();
+            var arena = _guestArena;
             _guestArena = -1;
-            ApplyEnd(m.Kind);
+            ApplyEnd(m.Kind, arena);
             // The host's own game shows the win when its boss's body goes; the guest has no such body.
             if (m.Kind == BossFightKind.Won && WorldEntry.IsWorldReady) Vanquish.Invoke(null, null);
         }
@@ -640,10 +728,10 @@ namespace SaltCoop.Game
         {
             var me = GameStateManager.GetMainCharacter();
             if (me == null || me.hp <= 0f || !WorldEntry.IsWorldReady) return;
-            if (MapMgr.map.triggerMgr.GetActiveArenaIdx(me.loc) == m.Arena) return;
-            me.loc = new Vector2(m.X, m.Y);
-            me.traj = Vector2.Zero;
-            me.update.lastGroundedLoc = me.loc;
+            // Already inside the arena: it stays where it is. On a guest the arena does not count as active yet when the
+            // news comes, so the guest who walked in was itself moved, to where the host had seen its puppet.
+            if (InArena(m.Arena, me.loc)) return;
+            TeammateTravel.MoveTo(me, new Vector2(m.X, m.Y), m.UpsideDown, m.Airborne);
             // The one pulled in sees the boss bar full at once, as the one who walked in does: a boss far from any player
             // has not been updated, and its shown health would fill slowly from where it last was.
             if (CoopRuntime.IsHost) foreach (var boss in LivingBosses(m.Arena)) boss.update.gHP = boss.hp;
@@ -691,6 +779,7 @@ namespace SaltCoop.Game
         /// <summary>A guest leaving the session leaves the fight.</summary>
         public static void OnPlayerLeft(byte id)
         {
+            RescueTickets.Remove(id);
             if (!State.IsFighting) return;
             State.PlayerLeft(id);
             if (State.Outcome == BossFightOutcome.Wiped) End(BossFightKind.Wiped);
@@ -699,6 +788,8 @@ namespace SaltCoop.Game
         /// <summary>The session ended: nothing is being fought here any more.</summary>
         public static void Reset()
         {
+            RescueTickets.Clear();
+            _start = null;
             _localDead = false;
             _fightSeen = false;
             _watching = null;

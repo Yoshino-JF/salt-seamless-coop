@@ -7,6 +7,8 @@ namespace SaltCoop.Core.Sync
     /// <summary>
     /// Renders a remote character slightly in the past so it can interpolate between received states. Position and
     /// velocity are blended; discrete fields come from the newer snapshot so animation names are never mixed.
+    /// With no newer state it stays at the last one: it never runs ahead of what its owner reported, so it is never
+    /// shown (or stood beside) where its owner was not, such as under a floor the owner landed on.
     /// </summary>
     public sealed class SnapshotBuffer
     {
@@ -25,22 +27,44 @@ namespace SaltCoop.Core.Sync
         }
 
         private readonly double _delay;
-        private readonly double _maxExtrapolate;
+        private readonly bool _adaptive;
+        private double _extra, _lastSample = double.NaN, _targetExtra;
+        public double DelaySeconds => _delay + _extra;
         private readonly float _teleportDistance;
         private readonly List<Entry> _entries = new List<Entry>();
 
-        public SnapshotBuffer(double delaySeconds = 0.1, double maxExtrapolateSeconds = 0.2, float teleportDistance = 400f)
+        public SnapshotBuffer(double delaySeconds = 0.1, float teleportDistance = 400f, bool adaptive = false)
         {
+            _adaptive = adaptive;
             _delay = delaySeconds;
-            _maxExtrapolate = maxExtrapolateSeconds;
             _teleportDistance = teleportDistance;
         }
 
         public int Count => _entries.Count;
 
+        /// <summary>The newest state as its owner sent it: where the owner really was, not where it is shown.</summary>
+        public PlayerState Latest => _entries.Count == 0 ? null : _entries[_entries.Count - 1].State;
+
         public void Add(PlayerState state, double arrivalTime)
         {
-            if (_entries.Count > 0 && state.Sequence <= _entries[_entries.Count - 1].State.Sequence) return;
+            if (_entries.Count > 0)
+            {
+                var last = _entries.Count - 1;
+                var previous = _entries[last];
+                if (state.Sequence <= previous.State.Sequence) return;
+                // One network tick may drain a burst. Interpolating towards its first pose and then
+                // immediately switching to its last gives the puppet a spurious vertical kick.
+                if (arrivalTime <= previous.Arrival)
+                {
+                    _entries[last] = new Entry(state, previous.Arrival);
+                    return;
+                }
+                // Aim for one more 30 Hz update beyond the recent peak gap. Ignore loading pauses.
+                var gap = arrivalTime - previous.Arrival;
+                if (_adaptive && gap < 1)
+                    _targetExtra = Math.Max(Math.Max(0, _targetExtra - gap * 0.035),
+                        Math.Min(0.10, gap + 1.0 / 30 - _delay));
+            }
             _entries.Add(new Entry(state, arrivalTime));
             if (_entries.Count > MaxSnapshots) _entries.RemoveRange(0, _entries.Count - MaxSnapshots);
         }
@@ -50,7 +74,14 @@ namespace SaltCoop.Core.Sync
             sampled = null;
             if (_entries.Count == 0) return false;
 
-            var target = now - _delay;
+            if (_adaptive)
+            {
+                // Never rewind the playhead when adding delay. Ease back toward the normal delay more slowly.
+                var dt = double.IsNaN(_lastSample) ? 0 : Math.Max(0, Math.Min(0.1, now - _lastSample));
+                _lastSample = now;
+                _extra += Math.Max(-dt * 0.05, Math.Min(dt * 0.25, _targetExtra - _extra));
+            }
+            var target = now - DelaySeconds;
             var first = _entries[0];
             if (target <= first.Arrival)
             {
@@ -66,7 +97,7 @@ namespace SaltCoop.Core.Sync
                 return true;
             }
 
-            sampled = Extrapolate(_entries[_entries.Count - 1], target);
+            sampled = _entries[_entries.Count - 1].State;
             return true;
         }
 
@@ -86,19 +117,12 @@ namespace SaltCoop.Core.Sync
             return WithPlatform(blended, b.Platform, a.RelX + (b.RelX - a.RelX) * t, a.RelY + (b.RelY - a.RelY) * t);
         }
 
-        private PlayerState Extrapolate(Entry last, double target)
-        {
-            var s = last.State;
-            var dt = (float)Math.Min(target - last.Arrival, _maxExtrapolate);
-            return WithMotion(s, s.X + s.VelX * dt, s.Y + s.VelY * dt, s.VelX, s.VelY);
-        }
-
         private static PlayerState WithMotion(PlayerState s, float x, float y, float velX, float velY) =>
             new PlayerState(s.PlayerId, s.Sequence, x, y, velX, velY, s.Face, s.State, s.AnimName, s.AnimFrame, s.AnimKey, s.Hp,
-                s.Platform, s.RelX, s.RelY);
+                s.Platform, s.RelX, s.RelY, s.UpsideDown);
 
         private static PlayerState WithPlatform(PlayerState s, short platform, float relX, float relY) =>
             new PlayerState(s.PlayerId, s.Sequence, s.X, s.Y, s.VelX, s.VelY, s.Face, s.State, s.AnimName, s.AnimFrame, s.AnimKey, s.Hp,
-                platform, relX, relY);
+                platform, relX, relY, s.UpsideDown);
     }
 }

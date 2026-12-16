@@ -24,7 +24,7 @@ namespace SaltCoop.Game
             public byte Id;
             public string Name;
             public int Slot;
-            public readonly SnapshotBuffer Buffer = new SnapshotBuffer();
+            public readonly SnapshotBuffer Buffer = new SnapshotBuffer(adaptive: true);
             public Character Character;
             public string AnimName;
             public double LastLog;
@@ -43,7 +43,6 @@ namespace SaltCoop.Game
 
         private readonly Dictionary<byte, Puppet> _puppets = new Dictionary<byte, Puppet>();
         private readonly Dictionary<byte, PlayerLook> _looks = new Dictionary<byte, PlayerLook>();
-        private double _now;
 
         public int Count => _puppets.Count;
 
@@ -68,8 +67,33 @@ namespace SaltCoop.Game
             }
         }
 
+        /// <summary>
+        /// Where a teammate really is: the place in its newest report, as it came. The local player is put there when it
+        /// goes to that teammate (joining, a boss fight's start, travel). Not the puppet's place: a puppet is drawn a
+        /// moment behind and between two reports, a line that can cut through a floor or a wall, and has no ground under
+        /// it; a guest put where the host's puppet was drawn stood inside the ground (a player's report on 0.8.2).
+        /// </summary>
+        public bool TryRealPlace(byte id, out (Vector2 loc, int platform, PlayerState state) place)
+        {
+            place = default;
+            if (!_puppets.TryGetValue(id, out var p)) return false;
+            var latest = p.Buffer.Latest;
+            if (latest == null) return false;
+            // A fatal landing can arrive while the delayed puppet still shows a living player.
+            var loc = PlaceHere(latest, out var platform);
+            place = (loc, platform, latest);
+            return true;
+        }
+
         /// <summary>The state last applied to a player's puppet (for smoke traces).</summary>
         public PlayerState LastApplied(byte id) => _puppets.TryGetValue(id, out var p) ? p.LastApplied : null;
+
+        public bool DrawUpsideDown(Character c)
+        {
+            foreach (var p in _puppets.Values)
+                if (ReferenceEquals(p.Character, c) && IsAlive(p)) return p.LastApplied?.UpsideDown == true;
+            return false;
+        }
 
         public bool IsPuppet(Character c)
         {
@@ -119,13 +143,13 @@ namespace SaltCoop.Game
 
         public void OnState(PlayerState s)
         {
-            if (_puppets.TryGetValue(s.PlayerId, out var puppet)) puppet.Buffer.Add(s, _now);
+            // Network messages are drained before Update, including frames spent at the title.
+            if (_puppets.TryGetValue(s.PlayerId, out var puppet)) puppet.Buffer.Add(s, CoopRuntime.FrameTime);
         }
 
         /// <summary>Spawns, respawns and positions puppets. Call once per frame on the game thread while in the world.</summary>
         public void Update(double now)
         {
-            _now = now;
             foreach (var puppet in _puppets.Values)
             {
                 if (!puppet.Buffer.TrySample(now, out var state)) continue;
@@ -146,6 +170,8 @@ namespace SaltCoop.Game
         {
             frameTime = MirrorManager.HitStop(c, frameTime);
             c.anim.Update(frameTime, true);
+            // CharAnim.SetAnimation clears this even on a purely visual change of pose.
+            c.ethereal = true;
             var cloth = c.draw.charCloth;
             if (cloth == null) return;
             foreach (var strand in cloth)
@@ -316,27 +342,38 @@ namespace SaltCoop.Game
             loot.invIdx = -1;
         }
 
+        /// <summary>
+        /// Where a reported state is on this machine. A player on a moving platform (a lift, a boat) stands on this
+        /// machine's platform, which may be elsewhere in its run than the owner's; at the owner's world position the
+        /// puppet would float or sink beside it. Only while the two copies of the platform roughly agree: a boat that
+        /// sailed off on one machine only must not carry the puppet away from where its owner really is.
+        /// </summary>
+        private static Vector2 PlaceHere(PlayerState s, out int platform)
+        {
+            platform = -1;
+            var world = new Vector2(s.X, s.Y);
+            var platforms = ProjectTower.map.MapMgr.entityMgr;
+            if (s.Platform > -1 && platforms != null && s.Platform < platforms.platformCount && platforms.platform[s.Platform] != null)
+            {
+                var onLocal = platforms.platform[s.Platform].segLoc + new Vector2(s.RelX, s.RelY);
+                if (Vector2.Distance(onLocal, world) < PlatformAgreePx)
+                {
+                    platform = s.Platform;
+                    return onLocal;
+                }
+            }
+            return world;
+        }
+
         private static void Apply(Puppet puppet, PlayerState s)
         {
             var c = puppet.Character;
             puppet.LastApplied = s;
-            // A player on a moving platform (a lift, a boat) stands on this machine's platform, which may be elsewhere in
-            // its run than the owner's; at the owner's world position the puppet would float or sink beside it.
-            // Only while the two copies of the platform roughly agree: a boat that sailed off on one machine only must not
-            // carry the puppet away from where its owner really is.
-            var world = new Vector2(s.X, s.Y);
-            var platforms = ProjectTower.map.MapMgr.entityMgr;
-            c.loc = world;
-            if (s.Platform > -1 && platforms != null && s.Platform < platforms.platformCount && platforms.platform[s.Platform] != null)
-            {
-                var onLocal = platforms.platform[s.Platform].segLoc + new Vector2(s.RelX, s.RelY);
-                if (Vector2.Distance(onLocal, world) < PlatformAgreePx) c.loc = onLocal;
-            }
+            c.loc = PlaceHere(s, out _);
             c.traj = new Vector2(s.VelX, s.VelY);
             c.face = s.Face;
             c.state = s.State;
             c.hp = s.Hp;
-            c.ethereal = true;
 
             // The animation runs on its own here and only follows the owner's when it changes or falls well behind: snapshots
             // arrive unevenly, and setting the pose from each one every frame pulls it back and forth, which looks like
@@ -361,6 +398,7 @@ namespace SaltCoop.Game
                 c.anim.key = s.AnimKey;
                 c.anim.frame = s.AnimFrame;
             }
+            c.ethereal = true;
             if (c.anim.animName == shownAnim && !SaltCoop.Core.World.PrologueRules.PoseIsTheOwners(shownAnim) && (c.anim.key < shownKey || (c.anim.key == shownKey && c.anim.frame < shownFrame - 0.001f))) puppet.Windbacks++;
         }
 

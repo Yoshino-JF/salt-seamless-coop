@@ -60,9 +60,12 @@ namespace SaltCoop.Core.Protocol
         public readonly byte Arena;
         public readonly ushort BossNetId;
         public readonly float X, Y;
+        public readonly bool UpsideDown, Airborne;
 
-        public BossFight(BossFightKind kind, byte arena, ushort bossNetId, float x, float y)
+        public BossFight(BossFightKind kind, byte arena, ushort bossNetId, float x, float y, bool upsideDown = false, bool airborne = false)
         {
+            UpsideDown = upsideDown;
+            Airborne = airborne;
             Kind = kind;
             Arena = arena;
             BossNetId = bossNetId;
@@ -70,7 +73,8 @@ namespace SaltCoop.Core.Protocol
             Y = y;
         }
 
-        public bool Equals(BossFight o) => o != null && Kind == o.Kind && Arena == o.Arena && BossNetId == o.BossNetId && X.Equals(o.X) && Y.Equals(o.Y);
+        public bool Equals(BossFight o) => o != null && Kind == o.Kind && Arena == o.Arena && BossNetId == o.BossNetId
+            && X.Equals(o.X) && Y.Equals(o.Y) && UpsideDown == o.UpsideDown && Airborne == o.Airborne;
         public override bool Equals(object o) => Equals(o as BossFight);
         public override int GetHashCode() => (int)Kind ^ Arena << 8 ^ BossNetId << 16;
     }

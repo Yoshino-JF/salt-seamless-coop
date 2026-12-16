@@ -205,11 +205,15 @@ namespace SaltCoop.Core.Tests
             Assert.Empty(_hostJoined);
         }
 
-        [Fact]
-        public void Join_WrongProtocol_Rejected()
+        [Theory]
+        [InlineData(15)]
+        [InlineData(16)]
+        [InlineData(17)]
+        [InlineData(999)]
+        public void Join_WrongProtocol_Rejected(int version)
         {
             var t = _hub.CreateEndpoint();
-            t.Send(PeerId.Host, PacketCodec.Encode(new Hello(999, "0.1.0", "game", SessionConfig.HashPassword("pw"), "old", 1u)), SendMode.Reliable);
+            t.Send(PeerId.Host, PacketCodec.Encode(new Hello((ushort)version, "0.1.0", "game", SessionConfig.HashPassword("pw"), "old", 1u)), SendMode.Reliable);
             Pump();
             Assert.True(t.TryReceive(out _, out var d));
             Assert.True(PacketCodec.TryDecode(d, out var m));
@@ -428,6 +432,36 @@ namespace SaltCoop.Core.Tests
             _host.SetHostTalk(-1);
             Pump();
             Assert.Null(_host.Talks.HolderOf(5));
+        }
+
+        [Fact]
+        public void LateDropFromOldLink_DoesNotEndNewHandshake()
+        {
+            _hostTransport.Send(new PeerId(1), PacketCodec.Encode(new Dropped()), SendMode.Reliable);
+            var a = AddClient();
+            Assert.Equal((byte)1, a.Session.LocalPlayerId);
+        }
+
+        [Fact]
+        public void Rescue_RequiresCorrectSenderAndHostApproval()
+        {
+            var a = AddClient();
+            var b = AddClient();
+            var requests = new List<BossRescue>();
+            var notices = new List<BossRescue>();
+            _host.RescueRequested += m => requests.Add(m);
+            b.Session.RescueReceived += m => notices.Add(m);
+            var cast = new BossRescue(2, 1, 9);
+            a.Session.SendRescue(cast);
+            b.Transport.Send(PeerId.Host, PacketCodec.Encode(cast), SendMode.Reliable);
+            a.Transport.Send(PeerId.Host, PacketCodec.Encode(new BossRescue(2, MonsterState.NoPlayer, 0)), SendMode.Reliable);
+            b.Transport.Send(PeerId.Host, PacketCodec.Encode(new BossRescue(2, MonsterState.NoPlayer, 9)), SendMode.Reliable);
+            Pump();
+            Assert.Equal(new[] { cast }, requests);
+            Assert.Empty(notices);
+            _host.Broadcast(cast);
+            Pump();
+            Assert.Equal(new[] { cast }, notices);
         }
 
         [Fact]
@@ -845,6 +879,35 @@ namespace SaltCoop.Core.Tests
             Pump();
             Assert.Empty(got);
             Assert.Empty(b.Flags);
+        }
+
+        [Fact]
+        public void Prayer_RelaysOnceToEveryoneExceptCaster_OnlyInWorld()
+        {
+            var a = AddClient();
+            var b = AddClient();
+            var c = AddClient();
+            var received = new List<byte>();
+            _host.PrayerReceived += p => received.Add(0);
+            a.Session.PrayerReceived += p => received.Add(1);
+            b.Session.PrayerReceived += p => received.Add(2);
+            c.Session.PrayerReceived += p => received.Add(3);
+            var cast = new PrayerCast(a.Session.LocalPlayerId.Value, 34, 100, 200, 1.5f);
+            a.Session.SendPrayer(cast);
+            Pump();
+            Assert.Equal(new byte[] { 0, 2, 3 }, received.OrderBy(id => id));
+            received.Clear();
+            _host.Broadcast(new PrayerCast(0, 4, 100, 200, 1.5f));
+            Pump();
+            Assert.Equal(new byte[] { 1, 2, 3 }, received.OrderBy(id => id));
+            received.Clear();
+            b.Transport.Send(PeerId.Host, PacketCodec.Encode(cast), SendMode.Reliable);
+            Pump();
+            Assert.Empty(received);
+            _worldReady = false;
+            a.Session.SendPrayer(cast);
+            Pump();
+            Assert.Empty(received);
         }
 
         [Fact]

@@ -96,6 +96,20 @@ namespace SaltCoop.Core.Tests
         }
 
         [Fact]
+        public void HeartbeatsWithoutAnyWorld_ReleaseTheSlotAndRequestFreshConnectionOnce()
+        {
+            _wire.WorldsToLose = 100;
+            var failed = 0;
+            _guest.ConnectFailed += () => failed++;
+            _guest.Start();
+            Run(29);
+            Assert.Equal(0, failed);
+            Run(5);
+            Assert.Equal(1, failed);
+            Assert.Equal(1, _host.PlayerCount);
+        }
+
+        [Fact]
         public void WithTheWorldThere_NothingIsAskedAgain()
         {
             _guest.Start();

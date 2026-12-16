@@ -13,8 +13,10 @@ namespace SaltCoop.Core.Tests
         private static string ExePath()
         {
             var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+            // Directory.Build.props puts both projects in bin/<configuration>.
+            var configuration = dir.Name;
             while (dir != null && !File.Exists(Path.Combine(dir.FullName, "SaltCoop.sln"))) dir = dir.Parent;
-            return Path.Combine(dir.FullName, "tools", "SaltCoop.FakeClient", "bin", "Debug", "SaltCoop.FakeClient.exe");
+            return Path.Combine(dir.FullName, "tools", "SaltCoop.FakeClient", "bin", configuration, "SaltCoop.FakeClient.exe");
         }
 
         private static int FreePort()
@@ -56,6 +58,8 @@ namespace SaltCoop.Core.Tests
 
         private static int MaxGap(string json) => int.Parse(Regex.Match(json, "\"maxGapMs\":(\\d+)").Groups[1].Value);
 
+        private static int PlayerId(string json) => int.Parse(Regex.Match(json, "\"playerId\":(\\d+)").Groups[1].Value);
+
         [Fact]
         public void E2E_HostAndTwoFakeClients_ExchangeUnder150ms2PercentLoss()
         {
@@ -72,14 +76,20 @@ namespace SaltCoop.Core.Tests
 
             Assert.Contains("\"joined\":true", aOut);
             Assert.Contains("\"joined\":true", bOut);
+            // The host assigns ids in Hello arrival order. Either process may finish the handshake first.
+            var aId = PlayerId(aOut);
+            var bId = PlayerId(bOut);
+            Assert.InRange(aId, 1, 2);
+            Assert.InRange(bId, 1, 2);
+            Assert.NotEqual(aId, bId);
 
             // 30 Hz for about 15 s of overlap is about 450 states; 2% loss per hop must still leave most of them.
             Assert.True(Received(hostOut, 1) > 300, hostOut);
             Assert.True(Received(hostOut, 2) > 300, hostOut);
             Assert.True(Received(aOut, 0) > 300, aOut);
-            Assert.True(Received(aOut, 2) > 300, aOut);
+            Assert.True(Received(aOut, bId) > 300, aOut);
             Assert.True(Received(bOut, 0) > 300, bOut);
-            Assert.True(Received(bOut, 1) > 300, bOut);
+            Assert.True(Received(bOut, aId) > 300, bOut);
 
             Assert.True(MaxGap(aOut) < 500, aOut);
             Assert.True(MaxGap(bOut) < 500, bOut);

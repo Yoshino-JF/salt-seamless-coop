@@ -14,6 +14,52 @@ namespace SaltCoop.Core.Tests
         }
 
         [Fact]
+        public void Rescue_OnlyLivingCasterCanConsumeOneTicket_RevivedPlayerCanSaveTheFight()
+        {
+            var s = Fight(0, 1, 2);
+            var ready = new BossRescue(1, MonsterState.NoPlayer, 0);
+            Assert.False(s.TryRescue(ready, out _));
+            s.PlayerDied(1);
+            s.PlayerDied(2);
+            Assert.True(s.TryRescue(ready, out var notice));
+            Assert.False(s.TryRescue(ready, out _));
+            Assert.False(s.TryRescue(new BossRescue(1, 2, notice.Ticket), out _));
+            var cast = new BossRescue(1, 0, notice.Ticket);
+            Assert.True(s.TryRescue(cast, out var announced));
+            Assert.Equal(cast, announced);
+            Assert.False(s.TryRescue(cast, out _));
+            s.PlayerDied(0);
+            Assert.True(s.IsFighting);
+            Assert.Equal(new byte[] { 1 }, s.AliveIds);
+            Assert.True(s.TryRescue(new BossRescue(0, MonsterState.NoPlayer, 0), out var second));
+            Assert.True(s.TryRescue(new BossRescue(0, 1, second.Ticket), out _));
+            s.PlayerDied(1);
+            Assert.True(s.TryRescue(ready, out var next));
+            Assert.NotEqual(notice.Ticket, next.Ticket);
+            Assert.False(s.TryRescue(cast, out _));
+            s.PlayerLeft(1);
+            Assert.False(s.TryRescue(new BossRescue(1, 0, next.Ticket), out _));
+        }
+
+        [Fact]
+        public void Rescue_CannotReverseWipeOrCrossFights()
+        {
+            var s = Fight(0, 1);
+            var ready = new BossRescue(0, MonsterState.NoPlayer, 0);
+            s.PlayerDied(0);
+            Assert.True(s.TryRescue(ready, out var old));
+            s.PlayerDied(1);
+            var late = new BossRescue(0, 1, old.Ticket);
+            Assert.False(s.TryRescue(late, out _));
+            s.Start(17, 36, new byte[] { 0, 1 });
+            s.PlayerDied(0);
+            Assert.True(s.TryRescue(ready, out var current));
+            Assert.False(s.TryRescue(late, out _));
+            s.BossDied();
+            Assert.False(s.TryRescue(new BossRescue(0, 1, current.Ticket), out _));
+        }
+
+        [Fact]
         public void Start_EveryoneOnlineIsInTheFight()
         {
             var s = Fight(0, 1);

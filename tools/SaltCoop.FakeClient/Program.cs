@@ -29,7 +29,7 @@ namespace SaltCoop.FakeClient
             public string Name = "fake";
             public string Password = "";
             public string Fingerprint = "game";
-            public string ModVersion = "0.8.2";
+            public string ModVersion = SaltCoop.Core.Session.SessionConfig.CurrentVersion;
             public double DelayMs, JitterMs, Loss;
             public float GotoX, GotoY;
         }
@@ -142,7 +142,7 @@ namespace SaltCoop.FakeClient
                 Loop(session.Tick, () => (byte?)0, session.SendLocalState);
                 session.Leave();
                 transport.Tick(_clock.Elapsed.TotalSeconds + 1);
-                Summary(true);
+                Summary(0);
                 return 0;
             }
 
@@ -156,10 +156,10 @@ namespace SaltCoop.FakeClient
                 session.MonsterGoneReceived += g => _gone.Add("{\"id\":" + g.NetId + ",\"reason\":\"" + g.Reason + "\"}");
                 session.Start();
                 Loop(session.Tick, () => session.LocalPlayerId, session.SendLocalState);
-                var joined = session.LocalPlayerId != null;
+                var playerId = session.LocalPlayerId;
                 session.Leave();
                 transport.Tick(_clock.Elapsed.TotalSeconds + 1);
-                Summary(joined);
+                Summary(playerId);
                 return 0;
             }
 
@@ -238,14 +238,15 @@ namespace SaltCoop.FakeClient
                 foreach (var s in m.Monsters) _monsterIds.Add(s.NetId);
             }
 
-            private void Summary(bool joined)
+            private void Summary(byte? playerId)
             {
                 var span = _lastMonsterAt - _firstMonsterAt;
                 var monsterRate = span > 1 ? (int)(_monsterBytes / span) : 0;
                 var received = string.Join(",", _received.OrderBy(kv => kv.Key).Select(kv => "\"" + kv.Key + "\":" + kv.Value));
                 var rejected = _rejected == null ? "null" : "\"" + _rejected + "\"";
-                Console.WriteLine("{\"joined\":" + (joined ? "true" : "false") + ",\"sent\":" + _sent + ",\"received\":{" + received + "},\"maxGapMs\":"
+                Console.WriteLine("{\"joined\":" + (playerId.HasValue ? "true" : "false") + ",\"sent\":" + _sent + ",\"received\":{" + received + "},\"maxGapMs\":"
                     + (int)(_maxGap * 1000) + ",\"rejected\":" + rejected + ",\"hostLost\":" + (_hostLost ? "true" : "false")
+                    + ",\"playerId\":" + (playerId?.ToString(CultureInfo.InvariantCulture) ?? "null")
                     + ",\"monsterPackets\":" + _monsterPackets + ",\"monsterBytesPerSec\":" + monsterRate
                     + ",\"monsterIds\":[" + string.Join(",", _monsterIds.OrderBy(i => i)) + "],\"gone\":[" + string.Join(",", _gone) + "]}");
             }
