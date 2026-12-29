@@ -18,6 +18,14 @@ namespace SaltCoop.Game
     internal static class DuelPlay
     {
         private static bool _active, _ending;
+        private static Core.Sync.DuelHistory _history = new Core.Sync.DuelHistory();
+        internal static bool Active => _active && !_ending;
+        internal static bool Urgent { get; private set; }
+        internal static void Record(PlayerState state, double now)
+        {
+            _history.Sent(state.Sequence, now, state.X, state.Y);
+            Urgent = false;
+        }
         private static HitValidator _validator;
         private static readonly Dictionary<byte, double> Last = new Dictionary<byte, double>();
         internal static bool Checking { get; private set; }
@@ -65,6 +73,13 @@ namespace SaltCoop.Game
 
         internal static void Reset()
         {
+            _history = new Core.Sync.DuelHistory();
+            Urgent = false;
+            Stop();
+        }
+
+        private static void Stop()
+        {
             if (_active) GameStateManager.pvpMode = false;
             _active = _ending = false;
             Last.Clear();
@@ -74,7 +89,11 @@ namespace SaltCoop.Game
         internal static void Update()
         {
             if (!_active || _ending) return;
-            if (WorldEntry.IsWorldReady && Alive(GameStateManager.GetMainCharacter())) return;
+            if (WorldEntry.IsWorldReady && Alive(GameStateManager.GetMainCharacter()))
+            {
+                if (GameStateManager.GetMainCharacter().ethereal) _history.Invulnerable(CoopRuntime.Now);
+                return;
+            }
             _ending = true;
             CoopRuntime.SendDuel(new Duel(CoopRuntime.LocalPlayerId, false));
         }
@@ -83,7 +102,7 @@ namespace SaltCoop.Game
         {
             if (duel.Strike == null)
             {
-                Reset();
+                Stop();
                 if (duel.Active)
                 {
                     _active = GameStateManager.pvpMode = true;
@@ -97,11 +116,24 @@ namespace SaltCoop.Game
             var me = GameStateManager.GetMainCharacter();
             var attacker = PlayerFor(duel.From);
             var hit = duel.Strike;
+            if (me != null && (me.ethereal || me.etherealFrame > 0) && CoopRuntime.Options.SmokeInput)
+                SmokeDuel.Mark("protected", duel.From);
             if (!Alive(me) || !Alive(attacker) || me.ethereal || me.etherealFrame > 0 || me.spawnin > 0 ||
                 Vector2.DistanceSquared(me.loc, new Vector2(hit.X, hit.Y)) > 1300f * 1300f) return;
+            if (!_history.Accept(duel.SeenSequence, duel.HeldMs, CoopRuntime.Now, me.loc.X, me.loc.Y, out var dodged))
+            {
+                if (CoopRuntime.Options.SmokeInput) SmokeDuel.Mark(dodged ? "dodge_grace" : "expired", duel.From);
+                return;
+            }
             if (_validator.Check(hit, true, true, (attacker.loc.X, attacker.loc.Y), (me.loc.X, me.loc.Y),
                 CoopRuntime.Now) != HitVerdict.Accept) return;
+            var before = me.hp;
             HitBridge.ReplayDuel(hit, me, attacker);
+            if (me.hp < before)
+            {
+                Urgent = true;
+                if (CoopRuntime.Options.SmokeInput) SmokeDuel.Mark("damage", duel.From);
+            }
         }
 
         // Puppets remain ethereal. Test the local attack against their native hit boxes,
@@ -114,7 +146,9 @@ namespace SaltCoop.Game
             var now = CoopRuntime.Now;
             foreach (var (id, target) in CoopRuntime.Puppets.LiveCharactersById)
             {
+                if (CoopRuntime.Options.SmokeInput && SmokeDuel.Target.HasValue && SmokeDuel.Target != id) continue;
                 if (!Alive(target) || (Last.TryGetValue(id, out var at) && now - at < 0.12)) continue;
+                if (!CoopRuntime.Puppets.TryDuelSample(id, now, out var seq, out var held)) continue;
                 Checking = true;
                 try
                 {
@@ -134,7 +168,7 @@ namespace SaltCoop.Game
                 var hit = new HitReport(CoopRuntime.LocalPlayerId, id, damage, vals.GetAttackPoiseDamage(p),
                     (sbyte)(p.traj.X > 0 ? 1 : -1), HitFunctions.GetBigHit(p), 0, (short)p.type, p.flags,
                     p.loc.X, p.loc.Y, (sbyte)Math.Sign(p.traj.Y));
-                var duel = new Duel(CoopRuntime.LocalPlayerId, true, hit);
+                var duel = new Duel(CoopRuntime.LocalPlayerId, true, hit, seq, held);
                 if (!duel.Valid)
                 {
                     if (CoopRuntime.Options.SmokeInput) CoopRuntime.Log.Event("duel_invalid", new { id, damage, hit.Poise, hit.BigHit });
@@ -144,6 +178,13 @@ namespace SaltCoop.Game
                 if (p.type == 5 && me.update.hitSwipeCount < me.update.hitSwipeIdx.Length)
                     me.update.hitSwipeIdx[me.update.hitSwipeCount++] = target.ID;
                 CoopRuntime.SendDuel(duel);
+                if (CoopRuntime.Options.SmokeInput) SmokeDuel.Contact(id);
+                // A brief local glint marks contact only. Damage and stagger require the victim's reply.
+                var point = target.loc + new Vector2(0, target.buffs.GetUpsideDown() ? 40 : -40);
+                var dir = hit.Face;
+                var spark = ParticleManager.AddAdditiveParticle(59, point, new Vector2(dir * 210, -170), 0.5f, 0, 0, -1);
+                ParticleManager.AddAdditiveParticle(59, point, new Vector2(dir * 160, 90), 0.4f, 0, 0, -1);
+                if (spark >= 0 && CoopRuntime.Options.SmokeInput) SmokeDuel.Cue(id, spark);
                 if (CoopRuntime.Options.SmokeInput) CoopRuntime.Log.Event("duel_strike", new { id, p.type });
             }
         }

@@ -31,6 +31,7 @@ namespace SaltCoop.Game
             /// <summary>Times the shown animation went back within the same animation since the last log.</summary>
             public int Windbacks;
             public PlayerState LastApplied;
+            public PlayerState FastPose;
             public uint AppliedLookVersion;
             public PlayerLook AppliedLook;
         }
@@ -144,7 +145,12 @@ namespace SaltCoop.Game
         public void OnState(PlayerState s)
         {
             // Network messages are drained before Update, including frames spent at the title.
-            if (_puppets.TryGetValue(s.PlayerId, out var puppet)) puppet.Buffer.Add(s, CoopRuntime.FrameTime);
+            if (_puppets.TryGetValue(s.PlayerId, out var puppet))
+            {
+                if (CoopRuntime.Options?.SmokeInput == true && puppet.Buffer.Latest?.Hp > s.Hp)
+                    SmokeDuel.Mark("received", s.PlayerId);
+                puppet.Buffer.Add(s, CoopRuntime.FrameTime);
+            }
         }
 
         /// <summary>Spawns, respawns and positions puppets. Call once per frame on the game thread while in the world.</summary>
@@ -152,7 +158,7 @@ namespace SaltCoop.Game
         {
             foreach (var puppet in _puppets.Values)
             {
-                if (!puppet.Buffer.TrySample(now, out var state)) continue;
+                if (!puppet.Buffer.TrySample(now, out var state, DuelPlay.Active)) continue;
                 if (!IsAlive(puppet) && !Spawn(puppet, state)) continue;
                 Apply(puppet, state);
 
@@ -365,14 +371,32 @@ namespace SaltCoop.Game
             return world;
         }
 
+        internal bool TryDuelSample(byte id, double now, out uint sequence, out ushort heldMs)
+        {
+            sequence = 0;
+            heldMs = 0;
+            if (!_puppets.TryGetValue(id, out var p) || p.LastApplied == null) return false;
+            sequence = p.LastApplied.Sequence;
+            var seconds = p.Buffer.HeldSeconds(sequence, now);
+            if (seconds > 0.25) return false;
+            heldMs = (ushort)(seconds * 1000);
+            return true;
+        }
+
         private static void Apply(Puppet puppet, PlayerState s)
         {
             var c = puppet.Character;
             puppet.LastApplied = s;
             c.loc = PlaceHere(s, out _);
             c.traj = new Vector2(s.VelX, s.VelY);
+            // Do not put confirmed HP, attacks and hit reactions through movement smoothing.
+            // Retain the last such pose until the normal timeline catches up after a duel.
+            if (DuelPlay.Active) puppet.FastPose = puppet.Buffer.Latest;
+            if (puppet.FastPose != null && puppet.FastPose.Sequence > s.Sequence) s = puppet.FastPose;
+            else puppet.FastPose = null;
             c.face = s.Face;
             c.state = s.State;
+            if (CoopRuntime.Options?.SmokeInput == true && c.hp > s.Hp) SmokeDuel.Applied(puppet.Id);
             c.hp = s.Hp;
 
             // The animation runs on its own here and only follows the owner's when it changes or falls well behind: snapshots

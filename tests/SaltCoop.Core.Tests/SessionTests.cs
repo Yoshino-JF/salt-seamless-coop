@@ -143,7 +143,7 @@ namespace SaltCoop.Core.Tests
             b.Session.DuelReceived += victim.Add;
             c.Session.DuelReceived += sent.Add;
             var start = new Duel(2, true);
-            var hit = new Duel(2, true, new HitReport(2, 1, new float[10], 10, 1, 0, 0, 5, 0, 10, 12));
+            var hit = new Duel(2, true, new HitReport(2, 1, new float[10], 10, 1, 0, 0, 5, 0, 10, 12), 12345, 96);
             c.Session.SendDuel(hit);
             c.Session.SendDuel(start);
             Pump();
@@ -331,6 +331,7 @@ namespace SaltCoop.Core.Tests
         [InlineData(17)]
         [InlineData(18)]
         [InlineData(19)]
+        [InlineData(20)]
         [InlineData(999)]
         public void Join_WrongProtocol_Rejected(int version)
         {

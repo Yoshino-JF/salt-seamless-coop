@@ -1,37 +1,33 @@
 # Salt and Sanctuary Seamless Co-op · 盐与避难所无缝联机
 
-[**参与 0.8.5 Alpha 1 测试 / Try the Alpha**](https://github.com/Yoshino-JF/salt-seamless-coop/releases/tag/v0.8.5-alpha.1) · **P20** · 愤怒之卵 PvP、法术特效同步、多人 Boss 战修复 / Egg of Wrath PvP, spell visuals and multiplayer boss fixes
-
-> Alpha 请先备份 MOD 存档，全队使用同一测试包。不能与下方 0.8.4 Beta 联机。
-> Back up your mod saves first. Everyone needs the same Alpha build. It cannot join 0.8.4 Beta rooms.
-
-[**下载 0.8.4 测试版 · Download beta**](https://github.com/Yoshino-JF/salt-seamless-coop/releases/download/v0.8.4/SaltCoop-v0.8.4.zip) · [更新记录 / Release notes](https://github.com/Yoshino-JF/salt-seamless-coop/releases/tag/v0.8.4) · [反馈问题 / Report a bug](https://github.com/Yoshino-JF/salt-seamless-coop/issues)
+[**下载 0.8.5 测试版 · Download beta**](https://github.com/Yoshino-JF/salt-seamless-coop/releases/download/v0.8.5/SaltCoop-v0.8.5.zip) · [更新记录 / Release notes](https://github.com/Yoshino-JF/salt-seamless-coop/releases/tag/v0.8.5) · [反馈问题 / Report a bug](https://github.com/Yoshino-JF/salt-seamless-coop/issues)
 
 从开场船到最终 Boss，2–4 名玩家可以通过 Steam 一起探索《盐与避难所》。大家共享房主的世界进度，各自保留角色、装备和盐。MOD 单独存档，不改原版存档和游戏文件。
 
 Play Salt and Sanctuary online with 2–4 players over Steam, from the opening ship to the final boss. Explore the host’s world together and keep your own character, gear and salt. The mod uses separate saves and leaves the original game files untouched.
 
-> **Windows · Steam · Beta 0.8.4 / P18**
-> 所有人请使用同一版本。双人测试覆盖最充分，三至四人实机验证仍有限。
-> Everyone needs the same build. Two-player sessions have the most test coverage.
+> **Windows · Steam · Beta 0.8.5 / P21**
+> 请先备份 MOD 存档。全队需更新，无法与 Alpha 1（P20）或旧版联机。双人测试覆盖最充分，三至四人实机验证仍有限。
+> Back up your mod saves. Everyone needs P21. Alpha 1 and older builds are incompatible. Two-player sessions have the most test coverage.
 
-## 0.8.4 更新 / What's new
+## 0.8.5 更新 / What's new
 
 | 中文 | English |
 | --- | --- |
-| 九种支援祷文惠及附近队友。Boss 战中可用复活祷文救起一名观战队友。 | Nine support prayers reach nearby allies. The revival prayer brings one spectator back into a boss fight. |
-| 修正新角色上岸和传送落点，减少网络抖动时队友上下闪动。 | Improved spawn and teleport placement, with smoother teammate movement on uneven connections. |
-| 掉线后重新查找房间，加入时检查 MOD 版本和协议号。 | Reconnection now checks for reopened rooms. Joining checks both mod and protocol versions. |
+| 在避难所外站稳后使用愤怒之卵，全员开启 PvP。有人死亡、加入或离开时恢复合作。 | Use an Egg of Wrath while grounded outside a sanctuary to enable PvP for everyone. A death, join or departure ends PvP. |
+| 武器接触时立即显示火花，受击方确认伤害。翻滚有延迟补偿。 | Contact sparks appear locally. The defender confirms damage, with latency compensation for dodges. |
+| 同步弓箭、法术和祷文特效，改善多人 Boss 战镜头、血条和仇恨。 | Synced arrows and spell and prayer effects. Improved multiplayer boss cameras, health bars and targeting. |
+| 修正第四人补位、坐火刷新和死亡掉盐同步。 | Improved fourth-player replacement, rest resets and lost salt sync. |
 
 ## Install / 安装
 
-1. For the beta, download `SaltCoop-v0.8.4.zip` from [Releases](https://github.com/Yoshino-JF/salt-seamless-coop/releases/latest) and extract it to a new folder outside the game directory.
+1. For the beta, download `SaltCoop-v0.8.5.zip` from [Releases](https://github.com/Yoshino-JF/salt-seamless-coop/releases/latest) and extract it to a new folder outside the game directory.
 2. Run `SaltCoop.exe`. Steam must be running.
 3. Press Start in the game and pick **Solo**, **Host** or **Join**.
 
 Everyone needs their own copy of the game (Steam, latest version) and the same version of the mod.
 
-1. 使用 Beta 版时，在 [Releases](https://github.com/Yoshino-JF/salt-seamless-coop/releases/latest) 下载 `SaltCoop-v0.8.4.zip`，解压到游戏目录以外的新文件夹。升级可沿用已有 MOD 存档。
+1. 使用 Beta 版时，在 [Releases](https://github.com/Yoshino-JF/salt-seamless-coop/releases/latest) 下载 `SaltCoop-v0.8.5.zip`，解压到游戏目录以外的新文件夹。升级可沿用已有 MOD 存档。
 2. 先开 Steam，再双击 `SaltCoop.exe`。
 3. 进游戏按下开始，选 **单人游戏**、**主持房间** 或 **加入房间**。
 

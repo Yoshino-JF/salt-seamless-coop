@@ -7,7 +7,7 @@ namespace SaltCoop.Core.Protocol
     /// <summary>Wire format: magic bytes, type byte, then little-endian fields. Strings are UTF-8 with a ushort length.</summary>
     public static class PacketCodec
     {
-        public const ushort ProtocolVersion = 20;
+        public const ushort ProtocolVersion = 21;
 
         private const byte Magic0 = 0x53;
         private const byte Magic1 = 0x43;
@@ -239,6 +239,8 @@ namespace SaltCoop.Core.Protocol
                         {
                             var hit = Encode(x.Strike);
                             w.Write(hit, 3, hit.Length - 3);
+                            w.Write(x.SeenSequence);
+                            w.Write(x.HeldMs);
                         }
                         break;
                     case ShotVisual x:
@@ -451,8 +453,11 @@ namespace SaltCoop.Core.Protocol
                 case PacketType.NpcTalk:
                     return new NpcTalk(r.ReadByte(), r.ReadInt16());
                 case PacketType.Duel:
-                    var duel = new Duel(r.ReadByte(), r.ReadBoolean(),
-                        r.ReadBoolean() ? (HitReport)Read(PacketType.HitReport, r) : null);
+                    var duelFrom = r.ReadByte();
+                    var active = r.ReadBoolean();
+                    var duel = r.ReadBoolean()
+                        ? new Duel(duelFrom, active, (HitReport)Read(PacketType.HitReport, r), r.ReadUInt32(), r.ReadUInt16())
+                        : new Duel(duelFrom, active);
                     if (!duel.Valid) return null;
                     return duel;
                 case PacketType.ShotVisual:

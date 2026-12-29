@@ -123,9 +123,9 @@ namespace SaltCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolVersion_Is20()
+        public void ProtocolVersion_Is21()
         {
-            Assert.Equal(20, PacketCodec.ProtocolVersion);
+            Assert.Equal(21, PacketCodec.ProtocolVersion);
         }
 
         [Fact]

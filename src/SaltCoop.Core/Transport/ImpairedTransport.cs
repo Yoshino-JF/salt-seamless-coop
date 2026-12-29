@@ -19,9 +19,9 @@ namespace SaltCoop.Core.Transport
         }
 
         private readonly ITransport _inner;
-        private readonly double _delay;
-        private readonly double _jitter;
-        private readonly double _loss;
+        private double _delay;
+        private double _jitter;
+        private double _loss;
         private readonly Random _random;
         private readonly List<Pending> _queue = new List<Pending>();
         private readonly Dictionary<PeerId, double> _lastReliableDue = new Dictionary<PeerId, double>();
@@ -31,10 +31,18 @@ namespace SaltCoop.Core.Transport
         public ImpairedTransport(ITransport inner, double delayMs, double jitterMs, double lossRate, int seed)
         {
             _inner = inner;
+            Configure(delayMs, jitterMs, lossRate);
+            _random = new Random(seed);
+        }
+
+        // The loopback smoke harness switches conditions without interrupting an active fight.
+        public void Configure(double delayMs, double jitterMs, double lossRate)
+        {
+            if (!(delayMs >= 0 && jitterMs >= 0 && lossRate >= 0 && lossRate <= 1))
+                throw new ArgumentOutOfRangeException();
             _delay = delayMs / 1000.0;
             _jitter = jitterMs / 1000.0;
             _loss = lossRate;
-            _random = new Random(seed);
         }
 
         public void Send(PeerId peer, byte[] data, SendMode mode)

@@ -579,6 +579,12 @@ namespace SaltCoop
         }
 
         /// <summary>Test builds: the current link, which can be made dead for some seconds.</summary>
+        internal static void SmokeNetwork(int delay, int jitter, int loss)
+        {
+            if (Options.SmokeInput && _transport is ImpairedTransport link)
+                link.Configure(delay, jitter, loss / 100.0);
+        }
+
         public static BlackoutTransport SmokeLink { get; private set; }
 
         private static SessionConfig NewConfig() => new SessionConfig
@@ -761,9 +767,10 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
         private static void SendLocalState(double now)
         {
             byte? id = _host != null ? (byte?)0 : _client?.LocalPlayerId;
-            if (id == null || !Pacer.IsDue(now)) return;
+            if (id == null || (!Pacer.IsDue(now) && !DuelPlay.Urgent)) return;
             var state = LocalStateCapture.Capture(id.Value, ++_sequence);
             if (state == null) return;
+            DuelPlay.Record(state, now);
             if (_host != null) _host.SendLocalState(state);
             else _client.SendLocalState(state);
             SetTitle(_host != null ? "房主，联机中" : "已加入房主世界");

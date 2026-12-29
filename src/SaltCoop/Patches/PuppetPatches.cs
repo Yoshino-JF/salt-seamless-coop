@@ -181,6 +181,7 @@ namespace SaltCoop.Patches
             // Only the script plays: the hidden test windows still read a real mouse or pad (a click while someone uses the
             // computer swung both test players' weapons at once).
             ClearRealInput(__instance);
+            if (SmokeDuel.Input(__instance)) return;
             var o = CoopRuntime.Options;
             if (SmokeWorld.Walking(out var walkRight))
             {

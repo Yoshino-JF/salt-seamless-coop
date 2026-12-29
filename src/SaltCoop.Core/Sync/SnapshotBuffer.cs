@@ -29,7 +29,7 @@ namespace SaltCoop.Core.Sync
         private readonly double _delay;
         private readonly bool _adaptive;
         private double _extra, _lastSample = double.NaN, _targetExtra;
-        public double DelaySeconds => _delay + _extra;
+        public double DelaySeconds => _delay + _extra - _combatAdvance;
         private readonly float _teleportDistance;
         private readonly List<Entry> _entries = new List<Entry>();
 
@@ -69,7 +69,15 @@ namespace SaltCoop.Core.Sync
             if (_entries.Count > MaxSnapshots) _entries.RemoveRange(0, _entries.Count - MaxSnapshots);
         }
 
-        public bool TrySample(double now, out PlayerState sampled)
+        public double HeldSeconds(uint sequence, double now)
+        {
+            for (int i = _entries.Count - 1; i >= 0; i--)
+                if (_entries[i].State.Sequence == sequence) return Math.Max(0, now - _entries[i].Arrival);
+            return double.PositiveInfinity;
+        }
+
+        private double _combatAdvance;
+        public bool TrySample(double now, out PlayerState sampled, bool combat = false)
         {
             sampled = null;
             if (_entries.Count == 0) return false;
@@ -80,6 +88,9 @@ namespace SaltCoop.Core.Sync
                 var dt = double.IsNaN(_lastSample) ? 0 : Math.Max(0, Math.Min(0.1, now - _lastSample));
                 _lastSample = now;
                 _extra += Math.Max(-dt * 0.05, Math.Min(dt * 0.25, _targetExtra - _extra));
+                // Keep a larger safety margin under jitter. Ease out without replaying older positions.
+                var goal = combat ? Math.Max(0, Math.Min(_delay - 0.05, 0.05 - _extra)) : 0;
+                _combatAdvance += Math.Max(-dt * 0.25, Math.Min(dt * 0.25, goal - _combatAdvance));
             }
             var target = now - DelaySeconds;
             var first = _entries[0];

@@ -29,6 +29,7 @@ namespace SaltCoop.Game
         public static void Update(double now)
         {
             AirTrace(now);
+            SmokeDuel.Tick(now);
             if (!WorldEntry.IsWorldReady) return;
             if (_readyAt < 0) _readyAt = now;
             _now = now;
@@ -99,6 +100,10 @@ namespace SaltCoop.Game
                              player.saltTiedUp = 47;
                              player.saltOwnerVec = GameStateManager.GetMainCharacter().loc + new Microsoft.Xna.Framework.Vector2(200, -80);
                          }),
+                         ("duel-net", SmokeDuel.Network),
+                         ("duel-button", SmokeDuel.Button),
+                         ("duel-place", SmokeDuel.Place),
+                         ("duel-probe", SmokeDuel.Begin),
                          ("test-egg", _ =>
                          {
                              var me = GameStateManager.GetMainCharacter();
@@ -1130,6 +1135,22 @@ namespace SaltCoop.Game
         }
 
         // Test profile only. Equip the game's actual prayer and start its normal chant, including the slot gate.
+        internal static void EquipProbeSword(Character me)
+        {
+            var p = GameStateManager.GetMainPlayer();
+            var sword = LootEdit.loot.LootCatalog.category[0].loot.First(l => l?.name?.StartsWith("sword_") == true && (int)AccessTools.Method(typeof(PlayerStats), "Equippable").Invoke(p.stats, new object[] { l, -1 }) == 2);
+            var eq = me.equipment;
+            if (eq.loadout[eq.loadoutIdx, 0].catalogIdx != System.Array.IndexOf(LootEdit.loot.LootCatalog.category[0].loot, sword))
+            {
+                var item = new InvLoot();
+                item.InitFromName(sword.name);
+                var slot = (int)InvAdd.Invoke(p.playerInv, new object[] { item, true, 1 });
+                eq.loadout[eq.loadoutIdx, 0].SetFromInventory(slot, me);
+            }
+            eq.twoHanded[eq.loadoutIdx] = false;
+            CoopRuntime.Log.Event("probe_weapon", new { sword.name });
+        }
+
         private static void ChantRescue()
         {
             var me = GameStateManager.GetMainCharacter();

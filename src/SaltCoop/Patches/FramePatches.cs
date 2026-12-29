@@ -75,7 +75,11 @@ namespace SaltCoop.Patches
             {
                 CoopRuntime.Log.Event("status_draw_failed", new { message = e.Message });
             }
-            if (CoopRuntime.Options.SmokeInput) SaltCoop.Game.SmokeShot.OnDraw(CoopRuntime.Now);
+            if (CoopRuntime.Options.SmokeInput)
+            {
+                SaltCoop.Game.SmokeDuel.Drawn();
+                SaltCoop.Game.SmokeShot.OnDraw(CoopRuntime.Now);
+            }
         }
 
         private static void UpdatePostfix(GameTime gameTime)

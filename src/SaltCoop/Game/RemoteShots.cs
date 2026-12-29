@@ -120,6 +120,7 @@ namespace SaltCoop.Game
         // Use the original blend pass. A remote index never addresses our particle pool.
         public static void Draw(int type)
         {
+            if (type == 5 && CoopRuntime.Options.SmokeInput) SmokeDuel.ParticlesDrawn();
             if (Active.Count == 0 || !WorldEntry.IsWorldReady || CoopRuntime.Puppets == null) return;
             var now = CoopRuntime.Now;
             foreach (var v in Active)
