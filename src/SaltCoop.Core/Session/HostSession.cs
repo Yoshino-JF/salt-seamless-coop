@@ -47,6 +47,30 @@ namespace SaltCoop.Core.Session
         public event Action<SanctuaryState, byte> SanctuaryReceived;
         public event Action<RefreshRequest> RefreshRequested;
         public event Action<ItemsTaken> ItemsTakenReceived;
+        public event Action<Duel> DuelReceived;
+        public Func<byte, bool> CanDuel;
+        public bool Dueling { get; private set; }
+
+        public void RouteDuel(Duel duel)
+        {
+            if (!duel.Valid || (duel.From != 0 && !_peers.Values.Any(p => p.Id == duel.From))) return;
+            if (duel.Strike == null)
+            {
+                if (duel.Active == Dueling || (duel.Active && (_peers.Count == 0 || !_isWorldReady() ||
+                    CanDuel == null || !CanDuel(duel.From)))) return;
+                Dueling = duel.Active;
+                Broadcast(duel);
+                DuelReceived?.Invoke(duel);
+                return;
+            }
+            if (!Dueling) return;
+            var victim = (byte)duel.Strike.NetId;
+            if (victim == 0) DuelReceived?.Invoke(duel);
+            else SendTo(victim, duel, SendMode.Reliable);
+        }
+
+        public event Action<ShotVisual> ShotReceived;
+        public event Action<SaltBat> BatReceived;
         public event Action<PrayerCast> PrayerReceived;
         public event Action<BossDeath> BossDeathReceived;
         public event Action<BossRescue> RescueRequested;
@@ -137,6 +161,8 @@ namespace SaltCoop.Core.Session
         }
 
         /// <summary>Sends reliably to every guest.</summary>
+        public void SendVisual(ShotVisual shot) => Broadcast(shot, SendMode.Unreliable, null);
+
         public void Broadcast(IMessage message) => Broadcast(message, SendMode.Reliable, null);
 
         public void Leave() => Broadcast(new Bye(), SendMode.Reliable, null);
@@ -183,8 +209,19 @@ namespace SaltCoop.Core.Session
                 case ParryReport parry:
                     if (parry.PlayerId == peer.Id) ParryReceived?.Invoke(parry);
                     break;
+                case Duel duel:
+                    if (duel.From == peer.Id) RouteDuel(duel);
+                    break;
+                case ShotVisual shot:
+                    if (shot.FromPlayer != peer.Id) return;
+                    Broadcast(shot, SendMode.Unreliable, peer);
+                    ShotReceived?.Invoke(shot);
+                    break;
+                case SaltBat bat:
+                    if (!bat.Recovered && bat.Player == peer.Id) BatReceived?.Invoke(bat);
+                    break;
                 case SpawnRequest spawn:
-                    if (spawn.PlayerId == peer.Id) SpawnRequested?.Invoke(spawn);
+                    if (_config.TestMode && spawn.PlayerId == peer.Id) SpawnRequested?.Invoke(spawn);
                     break;
                 case ExecutionReport execution:
                     if (execution.PlayerId == peer.Id) ExecutionReceived?.Invoke(execution);
@@ -291,6 +328,7 @@ namespace SaltCoop.Core.Session
                 return;
             }
 
+            if (Dueling) RouteDuel(new Duel(0, false));
             var peer = new Peer { Address = from, Id = NextId(), Name = hello.Name, Nonce = hello.Nonce, LastHeard = _now };
             SendWelcome(peer);
             Broadcast(new PlayerJoined(peer.Id, peer.Name), SendMode.Reliable, null);
@@ -317,6 +355,8 @@ namespace SaltCoop.Core.Session
             }
         }
 
+        public Func<PeerId, bool> InLobby;
+
         private RejectReason? Validate(Hello hello)
         {
             if (hello.ProtocolVersion != PacketCodec.ProtocolVersion) return RejectReason.ProtocolMismatch;
@@ -327,6 +367,9 @@ namespace SaltCoop.Core.Session
             if (hello.TestMode != _config.TestMode) return RejectReason.TestModeMismatch;
             if (!_isWorldReady()) return RejectReason.WorldNotReady;
             if (BossFightGoingOn != null && BossFightGoingOn()) return RejectReason.BossFightInProgress;
+            if (_peers.Count + 1 >= _config.MaxPlayers && InLobby != null)
+                foreach (var stale in _peers.Values.Where(p => _now - p.LastHeard >= 2 && !InLobby(p.Address)).ToList())
+                    Remove(stale);
             if (_peers.Count + 1 >= _config.MaxPlayers) return RejectReason.RoomFull;
             return null;
         }
@@ -343,6 +386,7 @@ namespace SaltCoop.Core.Session
         private void Remove(Peer peer, bool closeLink = true)
         {
             _peers.Remove(peer.Address);
+            if (Dueling) RouteDuel(new Duel(0, false));
             _looks.Remove(peer.Id);
             if (closeLink) _transport.Disconnect(peer.Address);
             if (Talks.HeldBy(peer.Id) != null)

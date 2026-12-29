@@ -16,6 +16,9 @@ namespace SaltCoop.Core.Tests
             new BossRescue(0, MonsterState.NoPlayer, 20),
             new BossRescue(2, 0, 20),
             new Dropped(),
+            new ShotVisual(2, 24, 100, 200, -300, 500, -1, 75, 882, 5, 1.2f, -1.1f, 0.8f, 4, true, true),
+            new SaltBat(2, 350, 460, false),
+            new SaltBat(2, 350, 460, true),
             new PrayerCast(2, 6, -325.5f, 900f, 1.75f),
             new Reject(RejectReason.RoomFull),
             new Reject(RejectReason.BossFightInProgress),
@@ -120,9 +123,9 @@ namespace SaltCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolVersion_Is18()
+        public void ProtocolVersion_Is20()
         {
-            Assert.Equal(18, PacketCodec.ProtocolVersion);
+            Assert.Equal(20, PacketCodec.ProtocolVersion);
         }
 
         [Fact]
@@ -131,6 +134,42 @@ namespace SaltCoop.Core.Tests
             foreach (var m in new[] { new BossRescue(1, 1, 4), new BossRescue(1, 2, 0),
                 new BossRescue(1, 4, 2), new BossRescue(4, 1, 4) })
                 Assert.False(PacketCodec.TryDecode(PacketCodec.Encode(m), out _));
+        }
+
+        [Fact]
+        public void DuelRejectsInvalidTargetsAndNonFiniteDamage()
+        {
+            Duel Strike(byte from, ushort to, float value)
+            {
+                var damage = new float[10];
+                damage[2] = value;
+                return new Duel(2, true, new HitReport(from, to, damage, 3, 1, 0, 0, 5, 0, 500, 400));
+            }
+            foreach (var invalid in new[] { Strike(1, 0, 10), Strike(2, 2, 10), Strike(2, 4, 10),
+                Strike(2, 1, float.NaN), Strike(2, 1, -2) })
+                Assert.False(PacketCodec.TryDecode(PacketCodec.Encode(invalid), out _));
+        }
+
+        [Fact]
+        public void EverySpellFamilyPreservesItsNativeDrawState()
+        {
+            foreach (byte kind in new byte[] { 0, 1, 17, 32, 46, 54, 63, 72, 146, 11, 21, 22, 23, 24, 25, 27, 28, 29, 35, 36, 42, 43, 44, 51,
+                70, 71, 73, 74, 78, 80, 81, 82, 83, 104, 105, 109, 110, 117, 118, 126, 128, 162, 178 })
+            {
+                var sample = new ShotVisual(2, kind, 100, 200, 300, -500, 31, 499, 77, 4, 1.5f, -1.3f, 2, 7, false, true);
+                Assert.True(PacketCodec.TryDecode(PacketCodec.Encode(sample), out var decoded));
+                Assert.Equal(sample, Assert.IsType<ShotVisual>(decoded));
+            }
+        }
+
+        [Fact]
+        public void CombatEvents_RejectUnknownParticlesAndInvalidCoordinates()
+        {
+            foreach (var message in new IMessage[] {
+                new ShotVisual(2, 255, 0, 0, 0, 0), new ShotVisual(4, 24, 0, 0, 0, 0),
+                new ShotVisual(2, 11, 0, float.NaN, 0, 0), new ShotVisual(2, 11, 0, 0, float.PositiveInfinity, 0),
+                new SaltBat(0, 100, 200, false), new SaltBat(2, 0, 0, true), new SaltBat(1, 100, float.NaN, false) })
+                Assert.False(PacketCodec.TryDecode(PacketCodec.Encode(message), out _));
         }
 
         [Fact]

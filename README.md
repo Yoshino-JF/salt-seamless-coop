@@ -1,12 +1,17 @@
 # Salt and Sanctuary Seamless Co-op · 盐与避难所无缝联机
 
+[**参与 0.8.5 Alpha 1 测试 / Try the Alpha**](https://github.com/Yoshino-JF/salt-seamless-coop/releases/tag/v0.8.5-alpha.1) · **P20** · 愤怒之卵 PvP、法术特效同步、多人 Boss 战修复 / Egg of Wrath PvP, spell visuals and multiplayer boss fixes
+
+> Alpha 请先备份 MOD 存档，全队使用同一测试包。不能与下方 0.8.4 Beta 联机。
+> Back up your mod saves first. Everyone needs the same Alpha build. It cannot join 0.8.4 Beta rooms.
+
 [**下载 0.8.4 测试版 · Download beta**](https://github.com/Yoshino-JF/salt-seamless-coop/releases/download/v0.8.4/SaltCoop-v0.8.4.zip) · [更新记录 / Release notes](https://github.com/Yoshino-JF/salt-seamless-coop/releases/tag/v0.8.4) · [反馈问题 / Report a bug](https://github.com/Yoshino-JF/salt-seamless-coop/issues)
 
 从开场船到最终 Boss，2–4 名玩家可以通过 Steam 一起探索《盐与避难所》。大家共享房主的世界进度，各自保留角色、装备和盐。MOD 单独存档，不改原版存档和游戏文件。
 
 Play Salt and Sanctuary online with 2–4 players over Steam, from the opening ship to the final boss. Explore the host’s world together and keep your own character, gear and salt. The mod uses separate saves and leaves the original game files untouched.
 
-> **Windows · Steam · 0.8.4 / P18**
+> **Windows · Steam · Beta 0.8.4 / P18**
 > 所有人请使用同一版本。双人测试覆盖最充分，三至四人实机验证仍有限。
 > Everyone needs the same build. Two-player sessions have the most test coverage.
 
@@ -20,13 +25,13 @@ Play Salt and Sanctuary online with 2–4 players over Steam, from the opening s
 
 ## Install / 安装
 
-1. Download `SaltCoop-v0.8.4.zip` from [Releases](https://github.com/Yoshino-JF/salt-seamless-coop/releases/latest) and extract it to a new folder outside the game directory.
+1. For the beta, download `SaltCoop-v0.8.4.zip` from [Releases](https://github.com/Yoshino-JF/salt-seamless-coop/releases/latest) and extract it to a new folder outside the game directory.
 2. Run `SaltCoop.exe`. Steam must be running.
 3. Press Start in the game and pick **Solo**, **Host** or **Join**.
 
 Everyone needs their own copy of the game (Steam, latest version) and the same version of the mod.
 
-1. 在 [Releases](https://github.com/Yoshino-JF/salt-seamless-coop/releases/latest) 下载 `SaltCoop-v0.8.4.zip`，解压到游戏目录以外的新文件夹。升级可沿用已有 MOD 存档。
+1. 使用 Beta 版时，在 [Releases](https://github.com/Yoshino-JF/salt-seamless-coop/releases/latest) 下载 `SaltCoop-v0.8.4.zip`，解压到游戏目录以外的新文件夹。升级可沿用已有 MOD 存档。
 2. 先开 Steam，再双击 `SaltCoop.exe`。
 3. 进游戏按下开始，选 **单人游戏**、**主持房间** 或 **加入房间**。
 

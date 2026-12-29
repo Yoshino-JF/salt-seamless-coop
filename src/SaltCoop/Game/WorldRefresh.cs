@@ -118,14 +118,18 @@ namespace SaltCoop.Game
         private static List<(float x, float y)> ProtectedPlayers()
         {
             var list = new List<(float x, float y)>();
-            if (_refreshFor != null)
+            var me = GameStateManager.GetMainCharacter();
+            Vector2? fire = _refreshFor == null ? me?.loc :
+                CoopRuntime.Puppets.TryRealPlace(_refreshFor.Value, out var rest) ? rest.loc : (Vector2?)null;
+            void Protect(Vector2 pos)
             {
-                var me = GameStateManager.GetMainCharacter();
-                if (me != null) list.Add((me.loc.X, me.loc.Y));
+                if (!fire.HasValue || Vector2.DistanceSquared(pos, fire.Value) > 600f * 600f)
+                    list.Add((pos.X, pos.Y));
             }
+            if (_refreshFor != null && me != null && me.hp > 0f) Protect(me.loc);
             foreach (var (id, c) in CoopRuntime.Puppets.LiveCharactersById)
             {
-                if (id != _refreshFor) list.Add((c.loc.X, c.loc.Y));
+                if (id != _refreshFor && c.hp > 0f) Protect(CoopRuntime.Puppets.TryRealPlace(id, out var pos) ? pos.loc : c.loc);
             }
             return list;
         }
@@ -211,7 +215,7 @@ namespace SaltCoop.Game
                 if (c.monsterIdx < 0 || c.monsterIdx >= MonsterCatalog.catalog.Length) continue;
                 if (CoopRuntime.Mirrors != null && CoopRuntime.Mirrors.IsMirror(c)) continue;
                 var def = MonsterCatalog.catalog[c.monsterIdx];
-                if (MirrorPatches.IsReplicatedType(def)) continue;
+                if (def.name != "saltbat" && MirrorPatches.IsReplicatedType(def)) continue;
                 var refreshed = c.mapIdx > -1 ? IsRefreshedType(def.type) : c.sanctuaryIdx <= -1 && c.playerIdx <= -1;
                 if (!refreshed) continue;
                 if (c.exists) removed++;

@@ -7,7 +7,7 @@ namespace SaltCoop.Core.Session
 {
     public sealed class SessionConfig
     {
-        public const string CurrentVersion = "0.8.4";
+        public const string CurrentVersion = "0.8.5";
         public static string RoomVersion => CurrentVersion + " / P" + PacketCodec.ProtocolVersion;
         public string ModVersion = CurrentVersion;
         public string GameFingerprint = "";

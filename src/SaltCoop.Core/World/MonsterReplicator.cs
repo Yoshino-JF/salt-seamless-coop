@@ -26,7 +26,7 @@ namespace SaltCoop.Core.World
         public void Remove(ushort netId, GoneReason reason) => _removed[netId] = reason;
 
         public IReadOnlyList<(byte player, IMessage message)> Update(IReadOnlyList<MonsterState> all,
-            IReadOnlyDictionary<byte, (float x, float y)> clients)
+            IReadOnlyDictionary<byte, (float x, float y)> clients, ISet<ushort> priority = null)
         {
             var output = new List<(byte, IMessage)>();
             foreach (var gone in _views.Keys.Where(id => !clients.ContainsKey(id)).ToList()) _views.Remove(gone);
@@ -37,7 +37,9 @@ namespace SaltCoop.Core.World
                 if (!_views.TryGetValue(client.Key, out var view)) _views[client.Key] = view = new View();
                 var cell = ActiveArea.CellOf(client.Value.x, client.Value.y);
                 var cells = new[] { cell };
-                var inRange = all.Where(m => !_removed.ContainsKey(m.NetId) && ActiveArea.IsNear(ActiveArea.CellOf(m.X, m.Y), cells)).ToList();
+                var inRange = all.Where(m => !_removed.ContainsKey(m.NetId) &&
+                    (priority?.Contains(m.NetId) == true || ActiveArea.IsNear(ActiveArea.CellOf(m.X, m.Y), cells))).ToList();
+                if (priority != null) inRange = inRange.OrderByDescending(m => priority.Contains(m.NetId)).ToList();
                 var inRangeIds = new HashSet<ushort>(inRange.Select(m => m.NetId));
 
                 _sequences.TryGetValue(client.Key, out var lastSent);

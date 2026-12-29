@@ -14,7 +14,7 @@ namespace SaltCoop.Patches
                 new HarmonyMethod(typeof(BossFights), nameof(BossFights.ArenaUpdatePostfix)));
             harmony.Patch(AccessTools.Method(typeof(ProjectTower.director.CamMgr), "Update"),
                 new HarmonyMethod(typeof(BossFights), nameof(BossFights.CamUpdatePrefix)),
-                new HarmonyMethod(typeof(BossFights), nameof(BossFights.CamUpdatePostfix)));
+                finalizer: new HarmonyMethod(typeof(BossFights), nameof(BossFights.CamUpdateFinalizer)));
             harmony.Patch(AccessTools.Method(typeof(ProjectTower.map.triggers.TriggerMgr), "VanquishBoss"),
                 postfix: new HarmonyMethod(typeof(BossPatches), nameof(VanquishPostfix)));
             // Two separate pairs, one after the other: HUD.DrawPostHUD, which calls both, is too small to patch (it is
@@ -29,6 +29,9 @@ namespace SaltCoop.Patches
                 new HarmonyMethod(typeof(BossPatches), nameof(RestPrefix)));
             harmony.Patch(AccessTools.Method(typeof(ProjectTower.menu.MenuMgr), "DoSpecialTrans"), new HarmonyMethod(typeof(BossFights), nameof(BossFights.LoadPrefix)));
             harmony.Patch(AccessTools.Method(typeof(ProjectTower.gamestate.BossToast), "Set"), new HarmonyMethod(typeof(BossFights), nameof(BossFights.BossToastSetPrefix)));
+            harmony.Patch(AccessTools.Method(typeof(ProjectTower.character.update.CharUpdateDeath), "SetSaltTaker",
+                new[] { typeof(ProjectTower.player.Player), typeof(Microsoft.Xna.Framework.Vector2) }),
+                new HarmonyMethod(typeof(BossFights), nameof(BossFights.BossDebtPrefix)));
             foreach (var by in new[] { typeof(int), typeof(Microsoft.Xna.Framework.Vector2) })
                 harmony.Patch(AccessTools.Method(typeof(ProjectTower.character.update.CharUpdateDeath), "SetSaltTaker", new[] { typeof(ProjectTower.player.Player), by }),
                     new HarmonyMethod(typeof(BossFights), nameof(BossFights.SaltTakerPrefix)));

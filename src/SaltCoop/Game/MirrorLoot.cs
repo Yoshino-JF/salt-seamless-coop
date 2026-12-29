@@ -24,6 +24,7 @@ namespace SaltCoop.Game
         public static void OnKillShare(SaltCoop.Core.Protocol.KillShare kill)
         {
             if (!WorldEntry.IsWorldReady || CoopRuntime.Mirrors == null) return;
+            if (MirrorManager.TryOrigin(kill.NetId, out var origin)) MirrorManager.RecoverDebt(origin);
             if (CoopRuntime.Mirrors.ConfirmDeath(kill.NetId, kill.Boss)) return;
             var known = kill.MonsterIdx >= 0 && kill.MonsterIdx < MonsterCatalog.catalog.Length;
             CoopRuntime.Log.Event("loot_salt", new { side = "guest", netId = (int)kill.NetId, monster = known ? MonsterCatalog.catalog[kill.MonsterIdx].name : "?", near = false });

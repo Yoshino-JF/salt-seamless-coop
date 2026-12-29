@@ -23,6 +23,7 @@ namespace SaltCoop.Patches
 
         public static void Apply(Harmony harmony)
         {
+            DuelPlay.Install(harmony);
             Prefix(harmony, AccessTools.Method(typeof(HitPoint), "CheckHitPoint"), nameof(CheckHitPointPrefix));
             Prefix(harmony, AccessTools.Method(typeof(HitDamage), "Damage"), nameof(DamagePrefix));
             harmony.Patch(AccessTools.Method(typeof(HitDamage), "Damage"), finalizer: new HarmonyMethod(typeof(HitPatches), nameof(DamageFinalizer)));
@@ -90,6 +91,7 @@ namespace SaltCoop.Patches
 
         private static bool CheckHitPointPrefix(Particle p, Character c, ref bool __result)
         {
+            if (DuelPlay.Checking) return true;
             if (HitBridge.Replaying != null)
             {
                 __result = ReferenceEquals(c, HitBridge.ReplayTarget);

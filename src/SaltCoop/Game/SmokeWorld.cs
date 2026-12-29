@@ -84,6 +84,73 @@ namespace SaltCoop.Game
                          // a death took is here ("kill": and it dies by the local player's hand).
                          ("salt-set", text => { GameStateManager.GetMainPlayer().salt = int.Parse(text.Trim()); CoopRuntime.Log.Event("smoke_salt_set", new { salt = GameStateManager.GetMainPlayer().salt }); }),
                          ("salt-holder", SaltHolder),
+                         ("test-threat", BossFights.TestThreat),
+                         ("kill-bat", _ =>
+                         {
+                             var bat = CharMgr.character.First(c => c.exists && c.hp > 0 && c.monsterIdx >= 0 &&
+                                 MonsterCatalog.catalog[c.monsterIdx].name == "saltbat");
+                             bat.lastHitBy = GameStateManager.GetMainCharacter().ID;
+                             bat.hp = 0;
+                             CoopRuntime.Log.Event("test_bat_killed", new { idx = bat.ID });
+                         }),
+                         ("test-debt", _ =>
+                         {
+                             var player = GameStateManager.GetMainPlayer();
+                             player.saltTiedUp = 47;
+                             player.saltOwnerVec = GameStateManager.GetMainCharacter().loc + new Microsoft.Xna.Framework.Vector2(200, -80);
+                         }),
+                         ("test-egg", _ =>
+                         {
+                             var me = GameStateManager.GetMainCharacter();
+                             var player = GameStateManager.GetMainPlayer();
+                             var egg = LootEdit.loot.LootCatalog.category[4].loot.First(l => l != null && l.flags == 87);
+                             var item = new InvLoot();
+                             item.InitFromName(egg.name);
+                             var slot = (int)InvAdd.Invoke(player.playerInv, new object[] { item, true, 1 });
+                             me.equipment.consumable[0].SetFromInventory(slot, me);
+                             me.equipment.selectedUseRow = 0;
+                             me.equipment.selConsumable = 0;
+                             me.update.items.StartUseItem();
+                             CoopRuntime.Log.Event("test_egg", new { egg.name, anim = me.anim.animName, slot });
+                         }),
+                         ("test-swing", text =>
+                         {
+                             var me = GameStateManager.GetMainCharacter();
+                             var target = PlayerChar(text);
+                             me.update.hitSwipeCount = 0;
+                             var point = target.loc - new Microsoft.Xna.Framework.Vector2(0, 40);
+                             var p = new ProjectTower.particles.Particle(0, 0) { type = 5, flags = 0, loc = point, owner = me.ID,
+                                 traj = new Microsoft.Xna.Framework.Vector2(point.X < me.loc.X ? -1 : 1, 0), exists = true };
+                             var ok = ProjectTower.hit.HitManager.CheckHit(p);
+                             CoopRuntime.Log.Event("test_swing", new { ok, target = target.ID, x = point.X, y = point.Y });
+                         }),
+                         ("test-catalog", text =>
+                         {
+                             var me = GameStateManager.GetMainCharacter();
+                             var book = LootEdit.loot.LootCatalog.category[5].loot.Where(l => l != null && !string.IsNullOrEmpty(l.name)).ToList();
+                             int start = int.Parse(text);
+                             foreach (var spell in book.Skip(start).Take(8))
+                             {
+                                 int kind = spell.type == 5 ? 36 : spell.type == 1 || spell.type == 3 ? 35 :
+                                     spell.type == 2 && spell.flags != 41 ? 25 :
+                                     spell.flags == 30 ? 78 : spell.flags == 31 || spell.flags == 38 ? 128 : 24;
+                                 var pt = new ProjectTower.particles.Particle(0, kind == 25 ? 4 : 5);
+                                 pt.Init(kind, me.loc, new Microsoft.Xna.Framework.Vector2(200, -10), 1f, 0f, spell.flags, me.ID);
+                                 pt.exists = false; // synthetic samples are outside ParticleList and will not age out there
+                                 CoopRuntime.Log.Event("catalog_entry", new { kind, flags = pt.flags, original = spell.flags, spell.name, spell.type });
+                             }
+                             CoopRuntime.Log.Event("catalog_page", new { start, count = book.Count });
+                         }),
+                         ("test-shot", text =>
+                         {
+                             var me = GameStateManager.GetMainCharacter();
+                             for (int i = 0; i < 8; i++)
+                             {
+                                 var pt = new ProjectTower.particles.Particle(0, 0);
+                                 pt.Init(int.Parse(text), me.loc, new Microsoft.Xna.Framework.Vector2(500, -100), 1f, 0f, 0, me.ID);
+                                 pt.exists = false;
+                             }
+                         }),
                          // harm-spawned holds one of the game's harms and how much ("1|60": fire, "4|60": poison): it is
                          // set on the host's test monster as a burning or poisoned blow sets it.
                          ("harm-spawned", HarmSpawned),
@@ -1078,6 +1145,8 @@ namespace SaltCoop.Game
             var original = p.stats.itemClass[25];
             try
             {
+                // Keep attack stagger out of the staged chant check.
+                me.etherealFrame = 2f;
                 p.stats.itemClass[25] = (int)spell.values[0];
                 me.update.items.StartUseItem();
                 CoopRuntime.Log.Event("smoke_rescue_chant", new { anim = me.anim.animName, eligible = BossFights.CanRescue });

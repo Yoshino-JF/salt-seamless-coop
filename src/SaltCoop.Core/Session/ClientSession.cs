@@ -11,6 +11,7 @@ namespace SaltCoop.Core.Session
     {
         private readonly ITransport _transport;
         private readonly SessionConfig _config;
+        private readonly HashSet<byte> _departed = new HashSet<byte>();
         private readonly Dictionary<byte, uint> _lastSequence = new Dictionary<byte, uint>();
         private readonly uint _nonce = (uint)Guid.NewGuid().GetHashCode();
         private double? _lastHello;
@@ -46,6 +47,9 @@ namespace SaltCoop.Core.Session
         public event Action<SanctuaryState> SanctuaryReceived;
         public event Action<HostAbilities> AbilitiesReceived;
         public event Action<ItemsTaken> ItemsTakenReceived;
+        public event Action<Duel> DuelReceived;
+        public event Action<ShotVisual> ShotReceived;
+        public event Action<SaltBat> BatReceived;
         public event Action<PrayerCast> PrayerReceived;
         public event Action<FixedDrop> FixedDropReceived;
         public event Action<KillShare> KillShareReceived;
@@ -214,6 +218,24 @@ namespace SaltCoop.Core.Session
             if (!_ended && LocalPlayerId != null) _transport.Send(PeerId.Host, PacketCodec.Encode(new BossDeath(LocalPlayerId.Value)), SendMode.Reliable);
         }
 
+        public void SendDuel(Duel duel)
+        {
+            if (!_ended && LocalPlayerId == duel.From && duel.Valid)
+                _transport.Send(PeerId.Host, PacketCodec.Encode(duel), SendMode.Reliable);
+        }
+
+        public void SendVisual(ShotVisual shot)
+        {
+            if (!_ended && LocalPlayerId == shot.FromPlayer && shot.Valid)
+                _transport.Send(PeerId.Host, PacketCodec.Encode(shot), SendMode.Unreliable);
+        }
+
+        public void SendBat(SaltBat bat)
+        {
+            if (!_ended && LocalPlayerId == bat.Player && bat.Valid && !bat.Recovered)
+                _transport.Send(PeerId.Host, PacketCodec.Encode(bat), SendMode.Reliable);
+        }
+
         public void SendPrayer(PrayerCast prayer)
         {
             if (!_ended && LocalPlayerId == prayer.FromPlayer && prayer.Valid)
@@ -292,20 +314,22 @@ namespace SaltCoop.Core.Session
                     Rejected?.Invoke(reject.Reason);
                     break;
                 case PlayerJoined joined:
+                    _departed.Remove(joined.PlayerId);
                     if (joined.PlayerId != LocalPlayerId) PlayerJoined?.Invoke(joined.PlayerId, joined.Name);
                     break;
                 case PlayerLeft left:
+                    _departed.Add(left.PlayerId);
                     _lastSequence.Remove(left.PlayerId);
                     PlayerLeft?.Invoke(left.PlayerId);
                     break;
                 case PlayerState state:
-                    if (state.PlayerId == LocalPlayerId) return;
+                    if (state.PlayerId == LocalPlayerId || _departed.Contains(state.PlayerId)) return;
                     if (_lastSequence.TryGetValue(state.PlayerId, out var last) && state.Sequence <= last) return;
                     _lastSequence[state.PlayerId] = state.Sequence;
                     StateReceived?.Invoke(state);
                     break;
                 case PlayerLook look:
-                    if (look.PlayerId != LocalPlayerId) LookReceived?.Invoke(look);
+                    if (look.PlayerId != LocalPlayerId && !_departed.Contains(look.PlayerId)) LookReceived?.Invoke(look);
                     break;
                 case MonsterStates monsters:
                     if (_lastMonsterSequence.HasValue && monsters.Sequence <= _lastMonsterSequence.Value) return;
@@ -343,6 +367,16 @@ namespace SaltCoop.Core.Session
                     break;
                 case HostAbilities abilities:
                     AbilitiesReceived?.Invoke(abilities);
+                    break;
+                case Duel duel:
+                    if (LocalPlayerId != null && (duel.Strike == null || duel.Strike.NetId == LocalPlayerId))
+                        DuelReceived?.Invoke(duel);
+                    break;
+                case ShotVisual shot:
+                    if (LocalPlayerId != null && shot.FromPlayer != LocalPlayerId) ShotReceived?.Invoke(shot);
+                    break;
+                case SaltBat bat:
+                    if (bat.Recovered && bat.Player == LocalPlayerId) BatReceived?.Invoke(bat);
                     break;
                 case PrayerCast prayer:
                     if (LocalPlayerId != null && prayer.FromPlayer != LocalPlayerId) PrayerReceived?.Invoke(prayer);

@@ -17,6 +17,13 @@ namespace SaltCoop.Patches
 
         public static void Apply(Harmony harmony)
         {
+            harmony.Patch(AccessTools.Method(typeof(ProjectTower.particles.ParticleManager), "Draw"),
+                postfix: new HarmonyMethod(typeof(RemoteShots), nameof(RemoteShots.Draw)));
+            harmony.Patch(AccessTools.Method(typeof(ProjectTower.particles.Particle), "Update"),
+                new HarmonyMethod(typeof(RemoteShots), nameof(RemoteShots.BeforeUpdate)),
+                finalizer: new HarmonyMethod(typeof(RemoteShots), nameof(RemoteShots.AfterUpdate)));
+            harmony.Patch(AccessTools.Method(typeof(ProjectTower.particles.Particle), "Init"),
+                postfix: new HarmonyMethod(typeof(RemoteShots), nameof(RemoteShots.Created)));
             harmony.Patch(AccessTools.Method(typeof(MapMgr), "CreateMonster"), new HarmonyMethod(typeof(MirrorPatches), nameof(CreateMonsterPrefix)));
             harmony.Patch(AccessTools.Method(typeof(CharCols), "CheckInteraction"), new HarmonyMethod(typeof(Mimics), nameof(Mimics.InteractionPrefix)));
             harmony.Patch(AccessTools.Method(typeof(MapMgr), "CreateMonsters"), postfix: new HarmonyMethod(typeof(MirrorPatches), nameof(CreateMonstersPostfix)));
@@ -80,12 +87,17 @@ namespace SaltCoop.Patches
         private static bool AddCharacterPrefix(string monster, int monsterIdx, ref int __result)
         {
             // Only in the world: loading builds menu characters and indexes the result without checking for -1.
+            if (CoopRuntime.InHostWorld && !MirrorManager.Spawning && monster == "saltbat")
+            {
+                __result = -1;
+                return false;
+            }
             if (!CoopRuntime.InHostWorld || MirrorManager.Spawning || !WorldEntry.IsWorldReady) return true;
             var idx = monsterIdx > -1 ? monsterIdx : MonsterCatalog.GetIdxFromString(monster);
             if (idx < 0 || idx >= MonsterCatalog.catalog.Length) return true;
             var def = MonsterCatalog.catalog[idx];
             var pureMonster = (def.type == 1 || def.type == 8) && def.flags != 2;
-            if (!MirrorManager.InMirrorUpdate && (!pureMonster || def.name == "saltbat")) return true;
+            if (!MirrorManager.InMirrorUpdate && !pureMonster && def.name != "saltbat") return true;
 
             // Log the first refusal of each kind, then every hundredth, so a repeating spawner cannot flood the log.
             BlockedSpawns.TryGetValue(monster ?? "", out var count);
@@ -151,6 +163,12 @@ namespace SaltCoop.Patches
                 var guest = SmokeDriver.GuestTarget();
                 if (guest >= 0) __instance.targetIdx = guest;
             }
+            var chosen = BossFights.ChooseTarget(___c);
+            if (chosen != null)
+            {
+                __instance.targetIdx = chosen.ID;
+                ___spottedLoc = chosen.loc;
+            }
             var mirrors = CoopRuntime.Mirrors;
             if (mirrors == null || CoopRuntime.Options.Role != SessionRole.Join || mirrors.IsMirror(___c)) return;
             var target = __instance.targetIdx;
@@ -173,7 +191,11 @@ namespace SaltCoop.Patches
             __instance.targetIdx = previous >= 0 && previous < CharMgr.character.Length && mirrors.IsMirror(CharMgr.character[previous]) ? -1 : previous;
         }
 
-        private static void InitPostfix(Character __instance) => CoopRuntime.Mirrors?.OnCharacterInit(__instance);
+        private static void InitPostfix(Character __instance)
+        {
+            SharedBats.ForgetSlot(__instance);
+            CoopRuntime.Mirrors?.OnCharacterInit(__instance);
+        }
 
         private static bool CharacterUpdatePrefix(Character __instance, float frameTime)
         {

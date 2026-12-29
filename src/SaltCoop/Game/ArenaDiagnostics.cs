@@ -78,10 +78,12 @@ namespace SaltCoop.Game
                 }
                 CoopRuntime.Log.Event("arena_chars", new { arena = here, chars });
             }
+            var screen = MapEdit.ScrollManager.GetScreenLoc(me.loc - new Vector2(0, 40), 0);
             CoopRuntime.Log.Event("arena_state", new
             {
                 x = me.loc.X,
                 y = me.loc.Y,
+                visible = screen.X >= 0 && screen.Y >= 0 && screen.X < MapEdit.ScrollManager.screenSize.X && screen.Y < MapEdit.ScrollManager.screenSize.Y,
                 latest = p.camMgr.latestArenaIdx,
                 activeHere = MapMgr.map.triggerMgr.GetActiveArenaIdx(me.loc),
                 toast = BossToast.active,

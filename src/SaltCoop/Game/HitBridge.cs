@@ -375,7 +375,10 @@ namespace SaltCoop.Game
             return null;
         }
 
-        private static void Replay(HitReport hit, Character target, Character attacker, bool deferred)
+        internal static void ReplayDuel(HitReport hit, Character target, Character attacker) =>
+            Replay(hit, target, attacker, false, true);
+
+        private static void Replay(HitReport hit, Character target, Character attacker, bool deferred, bool duel = false)
         {
             // Replay as a hit by the guest's puppet, so every part of the game's hit code that looks at the attacker finds a
             // real character (a death check, for one, reads the attacker's rings). The attack values come from the report:
@@ -395,7 +398,7 @@ namespace SaltCoop.Game
                 exists = true,
             };
 
-            OnExecutionBlow(hit, target);
+            if (!duel) OnExecutionBlow(hit, target);
             Replaying = hit;
             ReplayTarget = target;
             ReplayParticle = p;
@@ -412,7 +415,8 @@ namespace SaltCoop.Game
 
             var total = 0f;
             foreach (var d in hit.Damage) total += d;
-            CoopRuntime.Log.Event("hit_applied", new { netId = hit.NetId, attacker = hit.AttackerId, damage = total, hpBefore, hpAfter = target.hp, landed = target.hp < hpBefore, deferred, anim = target.anim.animName, face = faceBefore, fromRight = attacker.loc.X > target.loc.X });
+            if ((target.boss || target.bossParentIdx >= 0) && target.hp < hpBefore) target.lastHitBy = attacker.ID;
+            CoopRuntime.Log.Event(duel ? "duel_hit" : "hit_applied", new { netId = hit.NetId, attacker = hit.AttackerId, damage = total, hpBefore, hpAfter = target.hp, landed = target.hp < hpBefore, deferred, anim = target.anim.animName, face = faceBefore, fromRight = attacker.loc.X > target.loc.X });
         }
     }
 }

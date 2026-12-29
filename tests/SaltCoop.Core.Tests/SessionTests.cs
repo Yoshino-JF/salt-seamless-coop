@@ -131,6 +131,126 @@ namespace SaltCoop.Core.Tests
         }
 
         [Fact]
+        public void DuelNeedsApprovalAndTargetsOnlyTheVictimUntilSomeoneLeaves()
+        {
+            var b = AddClient();
+            var c = AddClient();
+            var d = AddClient();
+            var sent = new List<Duel>();
+            var victim = new List<Duel>();
+            var host = new List<Duel>();
+            _host.DuelReceived += host.Add;
+            b.Session.DuelReceived += victim.Add;
+            c.Session.DuelReceived += sent.Add;
+            var start = new Duel(2, true);
+            var hit = new Duel(2, true, new HitReport(2, 1, new float[10], 10, 1, 0, 0, 5, 0, 10, 12));
+            c.Session.SendDuel(hit);
+            c.Session.SendDuel(start);
+            Pump();
+            Assert.Empty(victim);
+            _host.CanDuel = id => id == 2;
+            d.Transport.Send(PeerId.Host, PacketCodec.Encode(start), SendMode.Reliable);
+            Pump();
+            Assert.False(_host.Dueling);
+            c.Session.SendDuel(start);
+            Pump();
+            Assert.True(_host.Dueling);
+            c.Session.SendDuel(hit);
+            Pump();
+            Assert.Equal(new[] { start, hit }, victim);
+            Assert.Equal(new[] { start }, host);
+            Assert.Equal(new[] { start }, sent);
+            d.Session.Leave();
+            Pump();
+            Assert.False(_host.Dueling);
+            c.Session.SendDuel(hit);
+            Pump();
+            Assert.Equal(new[] { start, hit, new Duel(0, false) }, victim);
+        }
+
+        [Fact]
+        public void ThirdPlayerShotsRelayWithoutEchoAndSaltOnlyReturnsToOwner()
+        {
+            var two = AddClient();
+            var three = AddClient();
+            var shots = new List<ShotVisual>();
+            var bats = new List<SaltBat>();
+            _host.ShotReceived += shots.Add;
+            two.Session.ShotReceived += shots.Add;
+            three.Session.ShotReceived += _ => Assert.Fail("echo");
+            _host.BatReceived += bats.Add;
+            three.Session.BatReceived += bats.Add;
+            two.Session.BatReceived += _ => Assert.Fail("wrong owner");
+            var shot = new ShotVisual(2, 24, 100, 200, -300, 500);
+            three.Session.SendVisual(shot);
+            var request = new SaltBat(2, 350, 460, false);
+            three.Session.SendBat(request);
+            Pump();
+            Assert.Equal(new[] { shot, shot }, shots);
+            Assert.Equal(new[] { request }, bats);
+            var result = new SaltBat(2, 350, 460, true);
+            _host.Broadcast(result);
+            Pump();
+            Assert.Equal(new[] { request, result }, bats);
+        }
+
+        [Fact]
+        public void NormalRoomsIgnoreSpawnRequests()
+        {
+            var a = AddClient();
+            _host.SpawnRequested += _ => Assert.Fail("Production spawn");
+            a.Session.SendSpawnRequest(new SpawnRequest(1, "dog"));
+            Pump();
+        }
+
+        [Fact]
+        public void FourthSlotSurvivesRosterLagThenReclaimsDepartedSilentMember()
+        {
+            var one = AddClient();
+            AddClient();
+            var fourth = AddClient();
+            _host.InLobby = peer => peer.Value != 3;
+            Assert.Contains(RejectReason.RoomFull, AddClient().Rejects);
+            _clients.Remove(fourth);
+            Pump(25, 0.1);
+            Assert.Equal((byte?)3, AddClient().Session.LocalPlayerId);
+            Assert.Contains((byte)3, one.Left);
+            Assert.Equal(4, _host.PlayerCount);
+        }
+
+        [Fact]
+        public void LateStateWhileFourthSeatIsVacantDoesNotBlockReplacement()
+        {
+            var watcher = AddClient();
+            AddClient();
+            var fourth = AddClient();
+            fourth.Session.Leave();
+            _clients.Remove(fourth);
+            Pump();
+            _host.SendTo(1, State(3, 9000), SendMode.Unreliable);
+            Pump();
+            var replacement = AddClient();
+            replacement.Session.SendLocalState(State(3, 1));
+            Pump();
+            Assert.Equal(new uint[] { 1 }, watcher.States.Select(s => s.Sequence));
+        }
+
+        [Fact]
+        public void FourthSlotCanBeReusedRepeatedly()
+        {
+            AddClient();
+            AddClient();
+            for (int i = 0; i < 4; i++)
+            {
+                var fourth = AddClient();
+                Assert.Equal((byte?)3, fourth.Session.LocalPlayerId);
+                fourth.Session.Leave();
+                _clients.Remove(fourth);
+                Pump();
+            }
+        }
+
+        [Fact]
         public void LeavingFreesSlotForAnotherPlayer()
         {
             var a = AddClient();
@@ -209,6 +329,8 @@ namespace SaltCoop.Core.Tests
         [InlineData(15)]
         [InlineData(16)]
         [InlineData(17)]
+        [InlineData(18)]
+        [InlineData(19)]
         [InlineData(999)]
         public void Join_WrongProtocol_Rejected(int version)
         {
@@ -796,9 +918,12 @@ namespace SaltCoop.Core.Tests
         [Fact]
         public void SpawnRequest_ReachesTheHost_AndASpoofedPlayerIsDropped()
         {
+            var config = Config("host");
+            config.TestMode = true;
+            _host = new HostSession(_hostTransport, config, () => true, () => null);
             var got = new List<SpawnRequest>();
             _host.SpawnRequested += r => got.Add(r);
-            var a = AddClient();
+            var a = AddClient(config);
             a.Session.SendSpawnRequest(new SpawnRequest(1, "dog"));
             a.Session.SendSpawnRequest(new SpawnRequest(2, "knight"));
             Pump();

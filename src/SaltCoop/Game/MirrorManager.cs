@@ -20,6 +20,26 @@ namespace SaltCoop.Game
     /// </summary>
     internal sealed class MirrorManager
     {
+        internal static bool TryOrigin(ushort id, out Vector2 origin)
+        {
+            origin = Vector2.Zero;
+            var layers = ProjectTower.map.MapMgr.map?.layer;
+            if (layers == null || layers.Length <= 19) return false;
+            var segments = layers[19]?.seg;
+            if (id >= 0x8000 || segments == null || id >= segments.Length || segments[id] == null) return false;
+            origin = segments[id].loc;
+            return origin != Vector2.Zero;
+        }
+
+        internal static void RecoverDebt(Vector2 origin)
+        {
+            var p = GameStateManager.GetMainPlayer();
+            if (p == null || p.saltTiedUp <= 0 || origin == Vector2.Zero || p.saltOwnerVec != origin) return;
+            p.salt += p.saltTiedUp;
+            p.saltTiedUp = 0;
+            p.saltOwnerVec = Vector2.Zero;
+        }
+
         private const double StaleSeconds = 3;
         private const double LogIntervalSeconds = 5;
         // How far behind the host a mirror may run before it skips ahead, and how far into a new animation the host may be
@@ -356,7 +376,9 @@ namespace SaltCoop.Game
 
             var c = CharMgr.character[idx];
             // Character.Init leaves these as the slot's previous user had them.
+            if (name == "saltbat" && CoopRuntime.Options.SmokeInput) CoopRuntime.Log.Event("bat_mirror", new { idx });
             c.mapIdx = -1;
+            c.origVec = TryOrigin(s.NetId, out var origin) ? origin : Vector2.Zero;
             c.etherealFrame = 0f;
             c.grabbing = -1;
             c.grabbedBy = -1;

@@ -136,6 +136,8 @@ namespace SaltCoop.Patches
         private static bool BeastKillPrefix(MonsterDef monsterDef, Character c)
         {
             if (IsMirror(c)) return MirrorLoot.Giving;
+            // The vanilla IsSaltCharacter gate only knows the host's local players.
+            SharedBats.Killed(c);
             var near = HostNear(c, out _);
             var netId = NetIdOf(c);
             if (GuestsOnline)
@@ -153,6 +155,7 @@ namespace SaltCoop.Patches
         {
             if (IsMirror(c)) return false;
             // Written down: who held the local player's salt and how it ended.
+            SharedBats.Killed(c);
             var by = c.lastHitBy >= 0 && c.lastHitBy < CharMgr.character.Length ? CharMgr.character[c.lastHitBy] : null;
             CoopRuntime.Log.Event("salt_holder_died", new
             {

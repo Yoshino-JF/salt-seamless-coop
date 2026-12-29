@@ -1,15 +1,18 @@
 # Local game pair, fresh isolated profiles. The host beats the ship boss before the guest creates a character.
-param([int]$Port = 27743)
+param([int]$Port = 27743, [switch]$Trio)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 $script:Failed = $false
 $key = [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $a = "smoke-coop-$key-a"
 $b = "smoke-coop-$key-b"
+$c = "smoke-coop-$key-c"
+$profiles = @($a,$b)
+if ($Trio) { $profiles += $c }
 $procs = @()
 $before = Get-TreeHash $OriginalDir
 Write-Host "Profiles $a $b"
-foreach ($profileName in @($a,$b)) {
+foreach ($profileName in $profiles) {
     if (Test-Path (Join-Path $ModRoot "profiles\$profileName")) { throw 'Profile already exists' }
     Reset-Profile $profileName | Out-Null
 }
@@ -86,12 +89,53 @@ try {
     Assert-That ($worlds.Count -eq 2 -and $worlds[0].homeFingerprint -ceq $worlds[1].homeFingerprint) 'Guest world fingerprint matches on reload'
     Request $a 'god-on'
     Request $b 'stand'
+    if ($Trio) {
+        Request $b 'god-on'
+        $procs += Start-Mod ($game + @('--profile', $c, '--join', "127.0.0.1:$Port")) $c
+        AwaitEvent $c 'joined_host' 1 130
+        Request $c 'stand'
+        AwaitEvent $c 'new_character_joined'
+        AwaitEvent $a 'puppet_spawned' 3
+        Assert-That ((Events $c 'session_welcomed' | Select-Object -Last 1).id -eq 2) 'Third player assigned ID 2'
+        AwaitEvent $c 'teammate_mark' 1 50
+        # Unreliable cosmetic events may be lost, or hidden during the initial level title.
+        foreach ($pair in @(@($b,$c,11),@($c,$b,24))) {
+            $sender,$receiver,$kind = $pair
+            $seen = $false
+            for ($try = 0; $try -lt 5 -and !$seen; $try++) {
+                Request $sender 'test-shot' "$kind"
+                $seen = Wait-Until { @(Events $receiver 'shot_draw' | Where-Object kind -eq $kind).Count -gt 0 -and @(Events $a 'shot_draw' | Where-Object kind -eq $kind).Count -gt 0 } 2 $procs
+            }
+            if (!$seen) { throw "Missing shot $kind" }
+        }
+        if (!(Wait-Until { @(Events $a 'shot_draw' | Select-Object -ExpandProperty kind -Unique).Count -ge 2 } 6 $procs)) { throw 'Host missing shots' }
+        Request $c 'test-debt'
+        AwaitEvent $a 'shared_bat_spawn'
+        AwaitEvent $b 'bat_mirror'
+        AwaitEvent $c 'bat_mirror'
+        Request $a 'kill-bat'
+        AwaitEvent $a 'test_bat_killed'
+        if (!(Wait-Until { $wallet = Wallet $c; $wallet.owed -eq 0 -and $wallet.salt -ge 47 } 10 $procs)) { throw 'Guest did not recover salt' }
+        Write-Host 'Guest recovered salt'
+        Assert-That (@(Events $a 'shared_bat_spawn').Count -eq 1) 'Exactly one guest bat'
+        $b = $c # Exercise both sides of rescue with player three.
+    }
     Request $a 'dev-near' 'Boss'
     AwaitEvent $a 'boss_fight'
     AwaitEvent $b 'boss_fight'
+    if ($Trio) {
+        AwaitEvent $b 'boss_mirror_found'
+        if (!(Wait-Until { @(Events $b 'arena_state' | Where-Object { $_.latest -eq 17 -and !$_.toast -and $_.camChar -eq -1 }).Count -gt 0 } 8 $procs)) { throw '3P camera or intro still locked' }
+    }
     Request $b 'dev-key' 'F10'
     AwaitEvent $a 'boss_rescue_ready'
     AwaitEvent $b 'boss_salt_taken'
+    if ($Trio) {
+        Request $b 'salt-holder'
+        AwaitEvent $b 'smoke_salt_holder'
+        $holder = Events $b 'smoke_salt_holder' | Select-Object -Last 1
+        Assert-That ($holder.found -and $holder.mirror -and $holder.name -eq 'cutqueen') '3P salt held by the queen'
+    }
     Request $a 'chant-rescue'
     AwaitEvent $a 'smoke_rescue_chant'
     AwaitEvent $b 'boss_revived'
@@ -116,7 +160,9 @@ try {
 } finally {
     for ($i = $procs.Count-1; $i -ge 0; $i--) { Stop-Mod $procs[$i] }
     Assert-That ((Get-TreeHash $OriginalDir) -ceq $before) 'Original saves unchanged'
-    foreach ($who in @($a,$b)) { Assert-That (@(Events $who 'frame_exception').Count -eq 0) "$who no frame exceptions" }
+    foreach ($who in $profiles) {
+        Assert-That (@(Events $who 'teammate_marks_failed').Count -eq 0) "$who no visual exceptions"
+        Assert-That (@(Events $who 'frame_exception').Count -eq 0) "$who no frame exceptions" }
 }
 if ($script:Failed) { exit 1 }
 Write-Host 'PASS'

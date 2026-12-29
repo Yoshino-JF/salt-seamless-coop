@@ -8,6 +8,17 @@ namespace SaltCoop.Core.Tests
 {
     public class MonsterReplicatorTests
     {
+        [Fact]
+        public void RemoteBossPrecedesNearbyMobsOnlyWhileFighting()
+        {
+            var r = new MonsterReplicator();
+            var all = new[] { M(1, 100), M(2, 90000) };
+            var clients = At((1, 100, 100), (2, 100, 100));
+            var start = r.Update(all, clients, new HashSet<ushort> { 2 });
+            Assert.Equal(new ushort[] { 2, 1 }, StatesFor(start, 2));
+            Assert.Equal(new ushort[] { 1 }, StatesFor(r.Update(all, clients), 2));
+        }
+
         private static MonsterState M(ushort id, float x, float y = 100) =>
             new MonsterState(id, 1, x, y, 0, 0, 1, 0, 0, 0, 0, 10, 10, 0, MonsterState.NoPlayer);
 

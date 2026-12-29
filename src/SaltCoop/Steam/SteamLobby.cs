@@ -19,7 +19,7 @@ namespace SaltCoop.Steam
         private const string VersionKey = "saltcoop_version";
         internal const string HostKey = "saltcoop_host";
         private const string PasswordKey = "saltcoop_password";
-        private const int MaxMembers = 4;
+        private const int MaxMembers = 8; // Leave handshake headroom. HostSession still caps gameplay at four.
 
         private readonly CallResult<LobbyCreated_t> _created;
         private readonly CallResult<LobbyMatchList_t> _matches;

@@ -226,5 +226,60 @@ try {
     Check (!(Receive-Prayer 21)) 'dying characters receive no buffs'
     $me.dyingFrame = 0
     Check ((Receive-Prayer 21) -and $buffs[14].totalVal -eq 120) 'light prayer uses native duration'
+    $map.layer = @($layer) * 20
+    $mirrors = $assembly.GetType('SaltCoop.Game.MirrorManager', $true)
+    $origin = $mirrors.GetMethod('TryOrigin', [Reflection.BindingFlags]'Static,NonPublic')
+    $argsOrigin = @([uint16]0, [Microsoft.Xna.Framework.Vector2]::Zero)
+    Check ($origin.Invoke($null, $argsOrigin) -and $argsOrigin[1] -eq $seg.loc) 'map enemy retains original location on guest'
+    $argsOrigin[0] = [uint16]32768
+    Check (!$origin.Invoke($null, $argsOrigin)) 'dynamic enemy cannot claim a map location'
+    $recover = $mirrors.GetMethod('RecoverDebt', [Reflection.BindingFlags]'Static,NonPublic')
+    $local.salt = 5
+    $local.saltTiedUp = 40
+    $local.saltOwnerVec = $seg.loc
+    $recover.Invoke($null, @([Microsoft.Xna.Framework.Vector2]::new(1,2)))
+    Check ($local.salt -eq 5 -and $local.saltTiedUp -eq 40) 'other kills leave the debt intact'
+    $recover.Invoke($null, @($seg.loc))
+    $recover.Invoke($null, @($seg.loc))
+    Check ($local.salt -eq 45 -and $local.saltTiedUp -eq 0 -and $local.saltOwnerVec -eq [Microsoft.Xna.Framework.Vector2]::Zero) 'confirmed kill restores salt exactly once'
+    $privateStatic = [Reflection.BindingFlags]'Static,NonPublic'
+    $privateInstance = [Reflection.BindingFlags]'Instance,NonPublic'
+    $refresh = $assembly.GetType('SaltCoop.Game.WorldRefresh', $true).GetMethod('ProtectedPlayers', $privateStatic)
+    $me.loc = [Microsoft.Xna.Framework.Vector2]::new(2500,5000)
+    $me.exists = $true
+    $mate.hp = 100
+    $mate.loc = [Microsoft.Xna.Framework.Vector2]::new(2510,5000)
+    $extra = Empty-Object ([ProjectTower.player.Player])
+    [ProjectTower.player.PlayerMgr]::player = @($local, [ProjectTower.player.PlayerMgr]::player[1], $extra)
+    $third = [ProjectTower.character.Character]::new(2)
+    $third.playerIdx = 2
+    $third.exists = $true
+    $third.hp = 100
+    $third.loc = [Microsoft.Xna.Framework.Vector2]::new(2600,5000)
+    $puppets.OnPlayerJoined(2, 'third')
+    $peers[[byte]2].Character = $third
+    Check ($refresh.Invoke($null,@()).Count -eq 0) 'three players resting together do not preserve local aggro'
+    $third.loc = [Microsoft.Xna.Framework.Vector2]::new(7500,5000)
+    Check ($refresh.Invoke($null,@()).Count -eq 1) 'rest still protects a distant player'
+    $third.loc = [Microsoft.Xna.Framework.Vector2]::new(2600,5000)
+    $map.triggerMgr = Empty-Object ([ProjectTower.map.triggers.TriggerMgr])
+    $arena = Empty-Object ([ProjectTower.map.triggers.Arena])
+    $map.triggerMgr.arena = @($arena)
+    $arena.GetType().GetField('loc',$privateInstance).SetValue($arena,$me.loc)
+    $arena.GetType().GetField('scale',$privateInstance).SetValue($arena,[Microsoft.Xna.Framework.Vector2]::One)
+    $arena.GetType().GetField('srcScale',$privateInstance).SetValue($arena,[Microsoft.Xna.Framework.Vector2]::new(800,800))
+    $runtime.GetField('_host',$privateStatic).SetValue($null,(Empty-Object ([SaltCoop.Core.Session.HostSession])))
+    $bosses.GetField('State',$privateStatic).GetValue($null).Start(0,0,[byte[]]@(0,1,2))
+    $enemy = [ProjectTower.character.Character]::new(3)
+    $enemy.boss = $true
+    $enemy.grabbing = -1
+    $enemy.loc = $me.loc
+    $bosses.GetField('_bosses',$privateStatic).GetValue($null).Add($enemy,[float]100)
+    $choose = $bosses.GetMethod('ChooseTarget',$privateStatic)
+    Check ($choose.Invoke($null,@($enemy)) -eq $me) 'boss initially prefers nearest living player'
+    $bosses.GetField('Threat',$privateStatic).GetValue($null).Add($enemy,[ValueTuple[int,double]]::new(2,($runtime::Now + 2)))
+    Check ($choose.Invoke($null,@($enemy)) -eq $third) 'recent 3P attack takes priority over slot order and distance'
+    $third.hp = 0
+    Check ($choose.Invoke($null,@($enemy)) -eq $me) 'dead attacker loses priority'
 } finally { $log.Dispose() }
 if ($failed) { exit 1 }

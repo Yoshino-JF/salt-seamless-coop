@@ -185,6 +185,11 @@ namespace SaltCoop
             }
             GuestSaves.Update(now);
             if (InSession) WorldSync.Update(now);
+            if (InSession && WorldEntry.IsWorldReady)
+            {
+                SharedBats.Update(now);
+                RemoteShots.Update(now);
+            }
             if (_client != null) Mirrors.Update(now);
             if (_client != null) MonsterDebuffs.Update(now);
             if (_client != null) MonsterHolds.UpdateGuest(now);
@@ -192,6 +197,7 @@ namespace SaltCoop
             // that came in this frame do: after it, a boss's health went out unsoftened for a snapshot (2026-11-14).
             if (IsHost) HitBridge.UpdateDeferred(now);
             if (InSession) BossFights.Update();
+            if (InSession) DuelPlay.Update();
             if (IsHost) PuppetGrabs.Update(now);
             if (IsHost) MonsterHolds.UpdateHost(now);
             if (Options.SmokeInput) SmokeDriver.Update(now);
@@ -199,7 +205,7 @@ namespace SaltCoop
             SanctuaryDiagnostics.Update(now);
             ArenaDiagnostics.Update(now);
             if (InSession) GroundWatch.Update(now);
-            if (InSession)
+            if (InSession && DevConsole.Enabled)
             {
                 DevSpawn.Update();
                 if (Options.SmokeInput) DevSpawn.PollSmokeRequests();
@@ -303,6 +309,9 @@ namespace SaltCoop
             MonsterDebuffs.Reset();
             MonsterHolds.Reset();
             TeammateMarks.Reset();
+            RemoteShots.Reset();
+            DuelPlay.Reset();
+            SharedBats.Reset();
             Disconnects.Unfreeze();
             SetTitle("");
             StatusOverlay.Release("state");
@@ -367,6 +376,7 @@ namespace SaltCoop
             _host.PlayerLeft += id =>
             {
                 Puppets.OnPlayerLeft(id);
+                SharedBats.Remove(id);
                 BossFights.OnPlayerLeft(id);
             };
             _host.StateReceived += s => Puppets.OnState(s);
@@ -374,13 +384,19 @@ namespace SaltCoop
             _host.HitReceived += HitBridge.ApplyOnHost;
             _host.ParryReceived += HitBridge.ApplyParryOnHost;
             _host.ExecutionReceived += HitBridge.OnExecution;
-            _host.SpawnRequested += DevSpawn.OnRequest;
+            if (DevConsole.Enabled) _host.SpawnRequested += DevSpawn.OnRequest;
+            if (transport is SteamTransport)
+                _host.InLobby = peer => _lobby == null || _lobby.IsMember(new Steamworks.CSteamID(peer.Value));
             _host.FlagsReceived += f => WorldSync.ApplyFlags(f.FromPlayer, f.Flags);
             _host.FlagsResetReceived += f => WorldSync.ApplyRemoteReset(f.FromPlayer, f.Flags);
             // (What eats at a monster is the host's to say: such a word from a guest is taken and dropped.)
             _host.SequenceReceived += q => { if (!NpcTalks.OnStabSequence(q) && !PuppetGrabs.OnSequence(q) && !MonsterDebuffs.OnSequence(q) && !MonsterHolds.OnSequence(q)) WorldSync.ApplySequence(q.Name); };
             _host.RefreshRequested += r => WorldRefresh.RefreshFor(r.PlayerId);
             _host.ItemsTakenReceived += SharedPickups.OnRemoteTake;
+            _host.CanDuel = DuelPlay.Eligible;
+            _host.DuelReceived += DuelPlay.Receive;
+            _host.ShotReceived += RemoteShots.Receive;
+            _host.BatReceived += SharedBats.Request;
             _host.PrayerReceived += SharedPrayers.Receive;
             _host.BossDeathReceived += d => BossFights.OnDeath(d.PlayerId);
             _host.RescueRequested += BossFights.OnRescueRequest;
@@ -432,6 +448,9 @@ namespace SaltCoop
             _client.SanctuaryReceived += s => WorldSync.ApplySanctuary(s);
             _client.AbilitiesReceived += SharedAbilities.OnReceived;
             _client.ItemsTakenReceived += SharedPickups.OnRemoteTake;
+            _client.DuelReceived += DuelPlay.Receive;
+            _client.ShotReceived += RemoteShots.Receive;
+            _client.BatReceived += SharedBats.Recover;
             _client.PrayerReceived += SharedPrayers.Receive;
             _client.FixedDropReceived += SharedPickups.OnFixedDrop;
             _client.KillShareReceived += MirrorLoot.OnKillShare;
@@ -608,6 +627,9 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
             MonsterDebuffs.Reset();
             MonsterHolds.Reset();
             TeammateMarks.Reset();
+            RemoteShots.Reset();
+            DuelPlay.Reset();
+            SharedBats.Reset();
             _soloNote = reason;
             SetTitle(reason);
             // The save is open by now (in the guest's own world), where the title's line is not drawn: a passing note.
@@ -655,6 +677,22 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
         {
             if (!_stopped) _client?.SendBossDeath();
         }
+
+        internal static void SendDuel(Duel duel)
+        {
+            if (_stopped) return;
+            if (_host != null) _host.RouteDuel(duel);
+            else _client?.SendDuel(duel);
+        }
+
+        internal static void SendShot(ShotVisual shot)
+        {
+            if (_stopped || !shot.Valid) return;
+            if (_host != null) _host.SendVisual(shot);
+            else _client?.SendVisual(shot);
+        }
+
+        internal static void SendBat(SaltBat bat) => _client?.SendBat(bat);
 
         public static void SendPrayer(PrayerCast prayer)
         {
@@ -710,7 +748,7 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
             var states = _monsterCapture.Capture(_replicator);
             var clients = new Dictionary<byte, (float x, float y)>();
             foreach (var (id, c) in Puppets.LiveCharactersById) clients[id] = (c.loc.X, c.loc.Y);
-            foreach (var (player, message) in _replicator.Update(states, clients))
+            foreach (var (player, message) in _replicator.Update(states, clients, BossFights.ActiveBossIds))
                 _host.SendTo(player, message, message is MonsterStates ? SendMode.Unreliable : SendMode.Reliable);
             // The sanctuary's own NPCs fighting those monsters: each guest's copy of them plays these poses.
             var guards = SanctuaryGuards.Capture(now, _monsterCapture);
@@ -767,7 +805,7 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
             // Not ready yet, or in a boss fight: it keeps asking, and stays in the Steam room meanwhile. Leaving the
             // room and searching for it again every two seconds, for as long as a boss fight lasts, was needless; and
             // with host and guest on one Steam account (the tests) the guest's leaving closed the host's room.
-            var waits = reason == RejectReason.WorldNotReady || reason == RejectReason.BossFightInProgress;
+            var waits = reason == RejectReason.RoomFull || reason == RejectReason.WorldNotReady || reason == RejectReason.BossFightInProgress;
             CloseClient(waits);
             if (waits) _nextConnect = Now + RejoinDelaySeconds;
             else _stopped = true;
@@ -785,6 +823,9 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
             MonsterDebuffs.Reset();
             MonsterHolds.Reset();
             TeammateMarks.Reset();
+            RemoteShots.Reset();
+            DuelPlay.Reset();
+            SharedBats.Reset();
             _nextConnect = Now + RejoinDelaySeconds;
         }
 
@@ -839,6 +880,9 @@ Notify.Error("Steam 没有准备好，请先启动 Steam 并登录拥有《盐�
             MonsterDebuffs.Reset();
             MonsterHolds.Reset();
             TeammateMarks.Reset();
+            RemoteShots.Reset();
+            DuelPlay.Reset();
+            SharedBats.Reset();
             _nextConnect = Now + RejoinDelaySeconds;
             Disconnects.Leave(notice);
         }

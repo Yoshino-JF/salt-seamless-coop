@@ -7,7 +7,7 @@ namespace SaltCoop.Core.Protocol
     /// <summary>Wire format: magic bytes, type byte, then little-endian fields. Strings are UTF-8 with a ushort length.</summary>
     public static class PacketCodec
     {
-        public const ushort ProtocolVersion = 18;
+        public const ushort ProtocolVersion = 20;
 
         private const byte Magic0 = 0x53;
         private const byte Magic1 = 0x43;
@@ -20,7 +20,7 @@ namespace SaltCoop.Core.Protocol
             PlayerLook = 9, MonsterStates = 10, MonsterGone = 11, HitReport = 12, ParryReport = 13, ExecutionReport = 14, SpawnRequest = 15,
             WorldSnapshot = 16, SanctuaryState = 17, WorldFlags = 18, SequenceFired = 19, HostAbilities = 20, RefreshRequest = 21, WorldFlagsReset = 22,
             ItemsTaken = 23, FixedDrop = 24, KillShare = 25, BossFight = 26, BossDeath = 27, MimicOpened = 28, GuardStates = 29, Dropped = 30, NpcTalk = 31,
-            PrayerCast = 32, BossRescue = 33,
+            PrayerCast = 32, BossRescue = 33, ShotVisual = 34, SaltBat = 35, Duel = 36,
         }
 
         public static byte[] Encode(IMessage m)
@@ -230,6 +230,43 @@ namespace SaltCoop.Core.Protocol
                         w.Write(x.PlayerId);
                         w.Write(x.Dialog);
                         break;
+                    case Duel x:
+                        w.Write((byte)PacketType.Duel);
+                        w.Write(x.From);
+                        w.Write(x.Active);
+                        w.Write(x.Strike != null);
+                        if (x.Strike != null)
+                        {
+                            var hit = Encode(x.Strike);
+                            w.Write(hit, 3, hit.Length - 3);
+                        }
+                        break;
+                    case ShotVisual x:
+                        w.Write((byte)PacketType.ShotVisual);
+                        w.Write(x.FromPlayer);
+                        w.Write(x.Kind);
+                        w.Write(x.X);
+                        w.Write(x.Y);
+                        w.Write(x.VX);
+                        w.Write(x.VY);
+                        w.Write(x.Flags);
+                        w.Write(x.Token);
+                        w.Write(x.Sequence);
+                        w.Write(x.Layer);
+                        w.Write(x.Size);
+                        w.Write(x.Rotation);
+                        w.Write(x.Frame);
+                        w.Write(x.Aux);
+                        w.Write(x.Grounded);
+                        w.Write(x.FacingRight);
+                        break;
+                    case SaltBat x:
+                        w.Write((byte)PacketType.SaltBat);
+                        w.Write(x.Player);
+                        w.Write(x.X);
+                        w.Write(x.Y);
+                        w.Write(x.Recovered);
+                        break;
                     case PrayerCast x:
                         w.Write((byte)PacketType.PrayerCast);
                         w.Write(x.FromPlayer);
@@ -413,6 +450,21 @@ namespace SaltCoop.Core.Protocol
                     return new BossDeath(r.ReadByte());
                 case PacketType.NpcTalk:
                     return new NpcTalk(r.ReadByte(), r.ReadInt16());
+                case PacketType.Duel:
+                    var duel = new Duel(r.ReadByte(), r.ReadBoolean(),
+                        r.ReadBoolean() ? (HitReport)Read(PacketType.HitReport, r) : null);
+                    if (!duel.Valid) return null;
+                    return duel;
+                case PacketType.ShotVisual:
+                    var shot = new ShotVisual(r.ReadByte(), r.ReadByte(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle(),
+                        r.ReadInt16(), r.ReadUInt16(), r.ReadUInt32(), r.ReadByte(), r.ReadSingle(), r.ReadSingle(),
+                        r.ReadSingle(), r.ReadInt16(), r.ReadBoolean(), r.ReadBoolean());
+                    if (!shot.Valid) return null;
+                    return shot;
+                case PacketType.SaltBat:
+                    var bat = new SaltBat(r.ReadByte(), r.ReadSingle(), r.ReadSingle(), r.ReadBoolean());
+                    if (!bat.Valid) return null;
+                    return bat;
                 case PacketType.PrayerCast:
                     var prayer = new PrayerCast(r.ReadByte(), r.ReadByte(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
                     if (!prayer.Valid) return null;

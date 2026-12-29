@@ -129,7 +129,29 @@ namespace SaltCoop.Game
         }
         private static readonly AccessTools.FieldRef<ProjectTower.director.CamMgr, ProjectTower.player.Player> CamPlayer =
             AccessTools.FieldRefAccess<ProjectTower.director.CamMgr, ProjectTower.player.Player>("player");
-        private static int _swappedCharIdx = -1;
+        internal static ISet<ushort> ActiveBossIds => State.IsFighting ? _announced : null;
+
+        private static readonly Dictionary<Character, (int attacker, double until)> Threat =
+            new Dictionary<Character, (int, double)>();
+
+        internal static Character ChooseTarget(Character boss)
+        {
+            if (!CoopRuntime.IsHost || !State.IsFighting || !boss.boss || boss.grabbing >= 0 || !_bosses.ContainsKey(boss)) return null;
+            Threat.TryGetValue(boss, out var hit);
+            Character best = null;
+            float distance = float.MaxValue;
+            void Consider(byte id, Character c)
+            {
+                if (c == null || !c.exists || c.hp <= 0 || c.dyingFrame > 0 || !State.AliveIds.Contains(id) || !InFightArena(c.loc)) return;
+                var score = hit.until > CoopRuntime.Now && hit.attacker == c.ID ? -1f : Vector2.DistanceSquared(c.loc, boss.loc);
+                if (score < distance) { best = c; distance = score; }
+            }
+            Consider(0, GameStateManager.GetMainCharacter());
+            foreach (var (id, c) in CoopRuntime.Puppets.LiveCharactersById) Consider(id, c);
+            if (CoopRuntime.Options.SmokeInput && best != null)
+                CoopRuntime.Log.Event("boss_choice", new { arena = State.Arena, slot = best.playerIdx, recent = distance < 0 });
+            return best;
+        }
         private static byte? _watching;
 
         // Guest: the fight the host announced, its bosses, and their mirrors once they are here.
@@ -226,6 +248,13 @@ namespace SaltCoop.Game
         /// CharUpdateDeath.SetSaltTaker prefix (both forms): the game is about to take the dying local player's salt (and has
         /// just taken a tenth of its gold). In a fight, what it takes and what it overwrites is kept for a win.
         /// </summary>
+        public static void BossDebtPrefix(ProjectTower.player.Player p, ref Vector2 __1)
+        {
+            if (CoopRuntime.IsHost || !InFight || p == null || p.ID != GameStateManager.mainPlayerIdx) return;
+            foreach (var id in _guestBossNetIds)
+                if (MirrorManager.TryOrigin(id, out var origin)) { __1 = origin; return; }
+        }
+
         public static void SaltTakerPrefix(ProjectTower.player.Player p)
         {
             if (!_localDead || _deathTook || p == null || p.ID != GameStateManager.mainPlayerIdx) return;
@@ -315,30 +344,47 @@ namespace SaltCoop.Game
         /// CamMgr.Update prefix and postfix: while the local player lies dead in a fight, the camera works from a living
         /// teammate's character, so the game's own camera follows them through the arena.
         /// </summary>
-        public static void CamUpdatePrefix(ProjectTower.director.CamMgr __instance)
+        public static void CamUpdatePrefix(ProjectTower.director.CamMgr __instance, out int __state)
         {
-            _swappedCharIdx = -1;
+            __state = -1;
             var p = CamPlayer(__instance);
             if (p == null || p.ID != GameStateManager.mainPlayerIdx) return;
             CameraCharIdx = -1;
-            if (!_localDead || !InFight) return;
+            if (!InFight) return;
+            if (!_localDead)
+            {
+                // A guest can cross the whole map on a pull. Do not pan from the old arena.
+                if (!CoopRuntime.IsHost && p.charIdx >= 0 && p.charIdx < CharMgr.character.Length &&
+                    MapEdit.ScrollManager.cannedDepth != null && MapEdit.ScrollManager.cannedDepth[0] > 0)
+                {
+                    var me = CharMgr.character[p.charIdx];
+                    if (me != null && me.hp > 0 && me.dyingFrame <= 0 && me.playerIdx == p.ID)
+                    {
+                        var focus = me.loc - new Vector2(0, 80);
+                        var delta = (focus - __instance.scroll) * MapEdit.ScrollManager.cannedDepth[0];
+                        var size = MapEdit.ScrollManager.screenSize;
+                        if (System.Math.Abs(delta.X) > size.X * 0.46f || System.Math.Abs(delta.Y) > size.Y * 0.46f)
+                            __instance.scroll = __instance.gScroll = focus;
+                    }
+                }
+                return;
+            }
             var mate = Watched;
             // Only while the teammate is inside the fight's arena: thrown just past its edge, the camera would leave the
             // arena for a moment and the game would play the boss intro again on coming back (it could not end while the
             // player is dead: no boss bar, no music, the intro on the win); farther off, the game would put away the
             // boss outside the camera's area. The dead player's own body lies in the arena (2026-11-14, ruined axe).
             if (mate == null || !InFightArena(mate.loc)) return;
-            _swappedCharIdx = p.charIdx;
+            __state = p.charIdx;
             p.charIdx = mate.ID;
             CameraCharIdx = mate.ID;
         }
 
-        public static void CamUpdatePostfix(ProjectTower.director.CamMgr __instance)
+        public static void CamUpdateFinalizer(ProjectTower.director.CamMgr __instance, int __state)
         {
-            if (_swappedCharIdx < 0) return;
+            if (__state < 0) return;
             var p = CamPlayer(__instance);
-            if (p != null) p.charIdx = _swappedCharIdx;
-            _swappedCharIdx = -1;
+            if (p != null) p.charIdx = __state;
         }
 
         public static bool LocalDead => _localDead;
@@ -362,7 +408,7 @@ namespace SaltCoop.Game
         /// </summary>
         public static bool BossToastSetPrefix()
         {
-            if (!_localDead || !InFight) return true;
+            if (!InFight || (CoopRuntime.IsHost && !_localDead)) return true;
             if (_introsSkipped++ % 20 == 0) CoopRuntime.Log.Event("boss_intro_skipped", new { count = _introsSkipped });
             return false;
         }
@@ -429,6 +475,20 @@ namespace SaltCoop.Game
         }
 
         /// <summary>Test builds, host: every boss still standing drops to this share of its health, unsoftened.</summary>
+        internal static void TestThreat(string id)
+        {
+            if (!State.IsFighting) return;
+            var attacker = id == "0" ? GameStateManager.GetMainCharacter() :
+                CoopRuntime.Puppets.LiveCharactersById.First(p => p.id == byte.Parse(id)).c;
+            foreach (var boss in LivingBosses(State.Arena))
+            {
+                var target = BodyParts(boss).FirstOrDefault(c => c.hp > 2) ?? boss;
+                target.lastHitBy = attacker.ID;
+                target.hp -= 1;
+                CoopRuntime.Log.Event("test_threat", new { arena = State.Arena, slot = attacker.playerIdx });
+            }
+        }
+
         public static void HurtBossesForTest(float share)
         {
             if (!State.IsFighting) return;
@@ -523,7 +583,12 @@ namespace SaltCoop.Game
                     Announce(boss);
                     // A boss made of parts takes its blows through them: its toughness is theirs.
                     var parts = BodyParts(boss);
-                    foreach (var part in parts.Where(c => c.hp > 0f)) Soften(part, _parts);
+                    foreach (var part in parts.Where(c => c.hp > 0f))
+                    {
+                        if (_parts.TryGetValue(part, out var old) && part.hp < old && part.lastHitBy >= 0)
+                            Threat[boss] = (part.lastHitBy, CoopRuntime.Now + 2);
+                        Soften(part, _parts);
+                    }
                     if (parts.Count > 0)
                     {
                         if (!_bosses.ContainsKey(boss)) Announce(boss);
@@ -538,6 +603,7 @@ namespace SaltCoop.Game
                         continue;
                     }
                     // Tougher with more players: each blow takes a smaller share of its health (design 5.4).
+                    if (boss.hp < before && boss.lastHitBy >= 0) Threat[boss] = (boss.lastHitBy, CoopRuntime.Now + 2);
                     var softened = BossToughness.Soften(before, boss.hp, _toughness);
                     if (!softened.Equals(boss.hp))
                     {
@@ -565,6 +631,7 @@ namespace SaltCoop.Game
                 _bosses.Clear();
                 _parts.Clear();
                 _announced.Clear();
+                Threat.Clear();
                 _announced.Add(netId);
                 foreach (var b in bosses) _bosses[b] = b.hp;
                 State.Start(arena, netId, players.Select(p => p.id));
@@ -672,6 +739,7 @@ namespace SaltCoop.Game
                 {
                     ClearGuestBosses();
                     _guestArena = m.Arena;
+                    BossToast.active = false;
                     // Where the fight began: a dead player who fell out of the arena comes back there on a win.
                     _start = m;
                     // Heard at the title screen: this guest is not in the fight and stays out of the world until it ends.
@@ -732,6 +800,8 @@ namespace SaltCoop.Game
             // news comes, so the guest who walked in was itself moved, to where the host had seen its puppet.
             if (InArena(m.Arena, me.loc)) return;
             TeammateTravel.MoveTo(me, new Vector2(m.X, m.Y), m.UpsideDown, m.Airborne);
+            var camera = GameStateManager.GetMainPlayer()?.camMgr;
+            if (camera != null) camera.scroll = camera.gScroll = me.loc - new Vector2(0, 80);
             // The one pulled in sees the boss bar full at once, as the one who walked in does: a boss far from any player
             // has not been updated, and its shown health would fill slowly from where it last was.
             if (CoopRuntime.IsHost) foreach (var boss in LivingBosses(m.Arena)) boss.update.gHP = boss.hp;
